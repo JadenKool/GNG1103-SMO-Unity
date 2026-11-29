@@ -94,6 +94,19 @@ namespace Eosat.EditorTools
                                         Eosat.Meta.OrbitalViewerLocomotion.BodyViewForward(Eosat.Meta.OrbitalViewerLocomotion.ViewMode.BodySolar));
             Check(viewDot < 0.6f, "NADIR and PANEL views differ (dot " + viewDot.ToString("0.00") + " < 0.6)");
 
+            // Pass 3: X-ray shader compiles; MR reset-to-room comes before MR is shown; spawners never re-place on their own.
+            var xrayShader = Shader.Find("EOSAT/OccludedOverlay");
+            Check(xrayShader && !ShaderUtil.ShaderHasError(xrayShader), "EOSAT_OccludedOverlay shader compiles");
+            string swSrc = File.ReadAllText(Path.Combine(Application.dataPath, "EOSAT/Meta/EnvironmentSwitcher.cs"));
+            int reset = swSrc.IndexOf("orbitalLocomotion.ResetToRoom()", StringComparison.Ordinal), show = swSrc.IndexOf("environmentMR.SetActive(mr)", StringComparison.Ordinal);
+            Check(reset > 0 && show > reset, "Apply(MR): ResetToRoom() before Environment_MR is shown");
+            string spSrc = File.ReadAllText(Path.Combine(Application.dataPath, "EOSAT/Meta/EyeLevelSpawner.cs"));
+            Check(!spSrc.Contains("HMDMounted") && spSrc.Contains("spawnOnStart && !IsPlaced"), "EyeLevelSpawner never re-places itself once placed");
+            var hb = new GameObject("hover test").AddComponent<Eosat.Meta.WindowHoverBorder>();
+            Check(hb.TargetAlpha(true, true, true) == 0.85f && hb.TargetAlpha(false, true, true) == 0.65f && hb.TargetAlpha(false, false, true) == 0.35f
+                  && hb.TargetAlpha(false, false, false) == 0f, "window border alpha: grab 0.85 > edge 0.65 > content 0.35 > rest 0");
+            UnityEngine.Object.DestroyImmediate(hb.gameObject);
+
             if (fails == 0) Debug.Log("[EOSAT self-test] all checks passed");
         }
 
@@ -108,7 +121,7 @@ namespace Eosat.EditorTools
             void Check(bool ok, string what) { sb.Append(ok ? "  ok   " : "  FAIL ").Append(what).Append('\n'); if (!ok) problems++; }
             T[] All<T>() where T : UnityEngine.Object => UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include);
 
-            Check(All<Oculus.Interaction.SnapInteractable>().Length == 4, "4 layout slots (no overhead slot 5)");
+            Check(All<Oculus.Interaction.SnapInteractable>().Length == 0 && All<Oculus.Interaction.SnapInteractor>().Length == 0, "no snap slots / snap interactors (free placement)");
             Check(All<Oculus.Interaction.DistanceGrabInteractable>().Length == 0
                   && All<Oculus.Interaction.HandGrab.DistanceHandGrabInteractable>().Length == 0, "no distance-grab magnets");
             var rc = All<Eosat.MR.ReplayController>();
@@ -136,6 +149,16 @@ namespace Eosat.EditorTools
             Check(gRay && new SerializedObject(gRay).FindProperty("_tiebreakerScore").intValue == -10, "globe ray grab, tiebreaker -10");
             Check(globe && (globe.GetComponentInChildren<Oculus.Interaction.GrabInteractable>(true) || globe.GetComponentInChildren<Oculus.Interaction.HandGrab.HandGrabInteractable>(true)),
                   "globe near / hand grab");
+            Check(globe && globe.GetComponent<Eosat.Meta.RotateInPlaceTransformer>(), "Globe Pivot spins in place (RotateInPlaceTransformer)");
+            // Globe Anchor: placement + Move Ring drag (upright, no tilt); the Earth itself never moves.
+            var anchor = globe ? globe.transform.parent : null;
+            Check(anchor && anchor.name == "Globe Anchor" && globe.transform.localPosition == Vector3.zero, "Globe Pivot sits at the centre of Globe Anchor");
+            Check(anchor && anchor.GetComponent<Eosat.Meta.UprightPanelTransformer>() && !anchor.GetComponent<Eosat.Meta.UprightPanelTransformer>().faceUser
+                  && anchor.GetComponent<Eosat.Meta.RayPanelMoveProvider>(), "Globe Anchor: upright mover (no yaw-to-user) + laser move provider");
+            var ring = anchor ? anchor.Find("Globe Move Ring (hover & grab to move globe)") : null;
+            var ringRay = ring ? ring.GetComponentInChildren<Oculus.Interaction.RayInteractable>(true) : null;
+            Check(ringRay && new SerializedObject(ringRay).FindProperty("_tiebreakerScore").intValue == 5, "Globe Move Ring: own ray grab, tiebreaker +5");
+            Check(ring && Mathf.Abs(ring.localPosition.y + 0.48f) < 1e-3f && anchor.GetComponent<Eosat.Meta.WindowHoverBorder>(), "Globe Move Ring 6 cm under the Earth, hover glow");
 
             // Replay: VR view right of the iPad, one ray + one poke canvas interaction, speed label wired.
             if (rc.Length == 1)
@@ -174,19 +197,61 @@ namespace Eosat.EditorTools
                 Check(host.GetComponentInChildren<UnityEngine.UI.RectMask2D>(true), canvasName + ": readout clipped (RectMask2D)");
             }
 
-            // Layout: globe leads, screens follow; 4 slots on a 1.10 m arc at +-42 / +-86 deg, all in front, neighbours > 0.80 m apart.
-            var leader = globe ? globe.GetComponent<Eosat.Meta.EyeLevelSpawner>() : null;
-            Check(leader && new SerializedObject(leader).FindProperty("syncFollowers").arraySize == 2, "globe spawner syncs layout + platform");
-            var slots = All<Oculus.Interaction.SnapInteractable>();
-            Array.Sort(slots, (a, b) => a.transform.localPosition.x.CompareTo(b.transform.localPosition.x));
-            float[] want = { -86f, -42f, 42f, 86f };
-            for (int i = 0; i < slots.Length && i < 4; i++)
+            // Layout: Globe Anchor leads (placed only on launch), screens + platform follow from the same head pose.
+            var leader = anchor ? anchor.GetComponent<Eosat.Meta.EyeLevelSpawner>() : null;
+            var leaderSo = leader ? new SerializedObject(leader) : null;
+            Check(leader && leaderSo.FindProperty("syncFollowers").arraySize == 2 && !leaderSo.FindProperty("spawnOnStart").boolValue,
+                  "Globe Anchor spawner: syncs layout + platform, no spawn on start (placed on launch)");
+            // 4 MR screens START on a 1.40 m arc at +-38 / +-82 deg, all in front, neighbours > 0.80 m apart; any edge drags.
+            var screens = Array.FindAll(All<Transform>(), t => t.name.StartsWith("Screen - ") && t.parent && t.parent.GetComponent<Eosat.Meta.EyeLevelSpawner>());
+            Array.Sort(screens, (a, b) => a.localPosition.x.CompareTo(b.localPosition.x));
+            Check(screens.Length == 4, "4 MR screens on the arc");
+            float[] want = { -82f, -38f, 38f, 82f };
+            for (int i = 0; i < screens.Length && i < 4; i++)
             {
-                var p = slots[i].transform.localPosition;
+                var s = screens[i]; var p = s.localPosition;
                 float ang = Mathf.Atan2(p.x, p.z) * Mathf.Rad2Deg, rad = new Vector2(p.x, p.z).magnitude;
-                Check(Mathf.Abs(ang - want[i]) < 0.5f && Mathf.Abs(rad - 1.10f) < 0.01f && p.z > 0f, $"slot {i + 1} at {ang:0} deg, {rad:0.00} m");
-                if (i > 0) Check(Vector3.Distance(p, slots[i - 1].transform.localPosition) > 0.80f, $"slots {i} / {i + 1} more than 0.80 m apart");
+                Check(Mathf.Abs(ang - want[i]) < 0.5f && Mathf.Abs(rad - 1.40f) < 0.01f && p.z > 0f, $"{s.name} at {ang:0} deg, {rad:0.00} m");
+                if (i > 0) Check(Vector3.Distance(p, screens[i - 1].localPosition) > 0.80f, $"{screens[i - 1].name} / {s.name} more than 0.80 m apart");
+                foreach (var edge in new[] { "Top", "Bottom", "Left", "Right" })
+                {
+                    var e = s.Find("Drag Border (laser or hand on any edge to move)/" + edge);
+                    var er = e ? e.GetComponentInChildren<Oculus.Interaction.RayInteractable>(true) : null;
+                    var surf = er ? er.GetComponentInChildren<Oculus.Interaction.Surfaces.ColliderSurface>(true) : null;
+                    Check(er && surf && new SerializedObject(surf).FindProperty("_collider").objectReferenceValue == e.GetComponent<Collider>(),
+                          $"{s.name}: {edge} edge has its own ray grab on its own collider");
+                }
+                Check(s.GetComponent<Eosat.Meta.WindowHoverBorder>() && s.GetComponent<Eosat.Meta.WindowHoverBorder>().frame.Length == 4
+                      && s.GetComponent<Eosat.Meta.WindowHoverBorder>().contentInteractables.Length > 0, s.name + ": white hover border (4 edges + canvas hover)");
+                Check(!Array.Exists(s.GetComponentsInChildren<Transform>(true), t => t.name == "Pill (visual)"), s.name + ": no bottom pill");
             }
+
+            // Start Menu: the only thing on at start; everything else waits for a mode.
+            var menu = All<Eosat.MR.StartMenuController>();
+            Check(menu.Length == 1 && menu[0].gameObject.activeSelf && menu[0].switcher, "Start Menu exists, starts active, wired to the switcher");
+            if (menu.Length == 1)
+                Check(menu[0].GetComponentsInChildren<Oculus.Interaction.RayInteractable>(true).Length == 1
+                      && menu[0].GetComponentsInChildren<Oculus.Interaction.PokeInteractable>(true).Length == 1, "Start Menu: exactly 1 ray + 1 poke interaction");
+            foreach (var n in new[] { "Environment_MR", "Environment_VR", "Wrist iPad (VR, left wrist)", "VR Status HUD (top-left of the view)", "Command Queue Banner (above the Earth / top of view)" })
+            {
+                var t = Array.Find(All<Transform>(), x => x.name == n);
+                Check(t && !t.gameObject.activeSelf, n + " starts inactive (until Start)");
+            }
+            foreach (var s in screens) Check(!s.gameObject.activeSelf, s.name + " starts inactive (until Start)");
+            var sw = All<Eosat.Meta.EnvironmentSwitcher>();
+            var swSo = sw.Length == 1 ? new SerializedObject(sw[0]) : null;
+            Check(swSo != null && swSo.FindProperty("waitForStartMenu").boolValue && swSo.FindProperty("mrPlacement").objectReferenceValue == leader,
+                  "switcher waits for the Start Menu, places the Globe Anchor on first MR");
+            var hud = Array.Find(All<Eosat.Meta.ComfortPlacement>(), p => p.name == "VR Status HUD (top-left of the view)");
+            Check(hud && !hud.follow, "VR Status HUD stays put (follow off)");
+
+            // X-ray dot on the MR satellite; Earth writes depth so ZTest Greater only shows it behind the Earth.
+            var xray = Array.Find(All<Transform>(), t => t.name == "Satellite X-Ray Marker (behind Earth)");
+            Check(xray && xray.parent && xray.parent.GetComponent<SpacecraftController>(), "X-ray marker on the MR spacecraft");
+            Check(All<Eosat.MR.XrayLineGhost>().Length >= 1, "ghost orbit line(s) behind the Earth");
+            var mrEarth = Array.Find(All<EarthController>(), e => e.earthBody && globe && e.earthBody.IsChildOf(globe.transform));
+            var em = mrEarth && mrEarth.earthBody.GetComponent<Renderer>() ? mrEarth.earthBody.GetComponent<Renderer>().sharedMaterial : null;
+            Check(em && em.renderQueue < 3100 && (!em.HasProperty("_ZWrite") || em.GetFloat("_ZWrite") > 0.5f), "MR Earth writes depth before the x-ray overlay (queue < 3100)");
             // Inner screens clear the globe (centre 1.2 m ahead of the layout, radius 0.42 m) in plan view.
             foreach (var s in All<Transform>())
             {

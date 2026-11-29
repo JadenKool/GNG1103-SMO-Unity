@@ -99,15 +99,8 @@ namespace Eosat.Meta
             }
             yield return null;                                   // one more frame so the pose is this frame's
             Place();
-            // Started while the headset was off the face: settle once more when it is put on.
-            waitingForMount = !OVRPlugin.userPresent;
+            // Once placed, nothing re-places it automatically (enable, headset mount, mode switch): only Place() / Recenter().
         }
-
-        bool waitingForMount;
-        void OnHmdMounted() { if (waitingForMount && isActiveAndEnabled) { waitingForMount = false; StartCoroutine(SettleAfterMount()); } }
-        IEnumerator SettleAfterMount() { yield return new WaitForSecondsRealtime(stableSeconds + 0.3f); Place(); }
-        void Start() { OVRManager.HMDMounted += OnHmdMounted; }
-        void OnDestroy() { OVRManager.HMDMounted -= OnHmdMounted; }
 
         void Update()
         {

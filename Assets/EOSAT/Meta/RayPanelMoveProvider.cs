@@ -18,7 +18,7 @@ namespace Eosat.Meta
         [Range(0f, 0.5f)] public float stickDeadZone = 0.2f;
         [Tooltip("Closest / farthest the screen can get from the hand along the laser (m).")]
         public float minDistance = 0.45f;
-        public float maxDistance = 2.2f;
+        public float maxDistance = 2.4f;
 
         public IMovement CreateMovement() => new Movement(this);
 

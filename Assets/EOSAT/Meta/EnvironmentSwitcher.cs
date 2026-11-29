@@ -63,8 +63,20 @@ namespace Eosat.Meta
         [SerializeField, Range(0f, 0.5f)] float fadeSeconds = 0.15f;
         [SerializeField] Color fadeColor = new Color(0.05f, 0.05f, 0.07f, 1f);
 
+        [Header("Start menu")]
+        [Tooltip("Show nothing and ignore B / Y / V until BeginSession is called (the MR Start Menu).")]
+        [SerializeField] bool waitForStartMenu;
+        [Tooltip("Globe Anchor spawner: placed on the user's gaze the first time MR is shown (Start Menu or first VR -> MR switch).")]
+        [SerializeField] EyeLevelSpawner mrPlacement;
+        [Tooltip("Hidden while the Start Menu is open, shown in both modes after (e.g. the command banner).")]
+        [SerializeField] GameObject[] sessionObjects = Array.Empty<GameObject>();
+
         [Header("Events")]
         public UnityEvent<bool> onSwitched;   // true = MR
+
+        /// <summary>False while the Start Menu is open: mode switches are ignored.</summary>
+        public bool ReadyToSwitch { get; private set; }
+        bool mrNeedsFirstPlacement;
 
         public Mode Current { get; private set; }
         public bool IsMR => Current == Mode.MR;
@@ -102,8 +114,37 @@ namespace Eosat.Meta
         IEnumerator Start()
         {
             yield return null;               // let OVRManager / XR start first
-            Apply(startMode);
             started = true;
+            if (waitForStartMenu)
+            {
+                // Start Menu: passthrough only, no environments / panels until a mode is launched.
+                Current = Mode.MR;
+                foreach (var go in vrOnlyObjects) if (go) go.SetActive(false);
+                foreach (var go in mrOnlyObjects) if (go) go.SetActive(false);
+                foreach (var go in sessionObjects) if (go) go.SetActive(false);
+                if (environmentVR) environmentVR.SetActive(false);
+                if (environmentMR) environmentMR.SetActive(false);
+                if (passthroughLayer) { passthroughLayer.enabled = true; passthroughLayer.hidden = false; }
+                ApplyMrBackground();
+                mrNeedsFirstPlacement = true;
+                yield break;
+            }
+            Apply(startMode);
+            ReadyToSwitch = true;
+        }
+
+        /// <summary>Start Menu launch: show the session objects and enter the mode. MR is placed on the gaze now; after a VR start,
+        /// on the first switch to MR (after the rig is back in room space).</summary>
+        public void BeginSession(Mode mode)
+        {
+            if (!started || ReadyToSwitch) return;
+            ReadyToSwitch = true;
+            lastSwitch = Time.unscaledTime;
+            StartCoroutine(FadeAction(() =>
+            {
+                foreach (var go in sessionObjects) if (go) go.SetActive(true);
+                Apply(mode);
+            }));
         }
 
         void OnDestroy() { if (Instance == this) Instance = null; if (fadeMat) Destroy(fadeMat); }
@@ -121,7 +162,7 @@ namespace Eosat.Meta
             bool pressed = OVRInput.GetDown(switchButton, controllers) || OVRInput.GetDown(alternateButton, controllers);
             var kb = Keyboard.current;
             if (kb != null && !UiHoverNav.IsTextInputFocused() && kb[desktopKey].wasPressedThisFrame) pressed = true;
-            if (pressed) Switch();
+            if (pressed && ReadyToSwitch) Switch();
         }
 
         /// <summary>Flip VR <-> MR. Public so a tablet button can call it.</summary>
@@ -132,7 +173,7 @@ namespace Eosat.Meta
 
         public void SetMode(Mode mode)
         {
-            if (!started || busy || mode == Current) return;
+            if (!started || !ReadyToSwitch || busy || mode == Current) return;
             if (Time.unscaledTime - lastSwitch < cooldownSeconds) return;
             lastSwitch = Time.unscaledTime;
             StartCoroutine(FadeAction(() => Apply(mode)));
@@ -173,28 +214,32 @@ namespace Eosat.Meta
             Current = mode;
             bool mr = mode == Mode.MR;
 
-            // 1) Environments.
+            // 1) MR: rig back at its room pose FIRST (orbit off), so nothing MR ever appears or gets placed in VR orbit space.
+            if (mr && orbitalLocomotion)
+            {
+                orbitalLocomotion.enabled = false;
+                orbitalLocomotion.ResetToRoom();
+            }
+
+            // 2) Environments.
             if (environmentVR) environmentVR.SetActive(!mr);
             if (environmentMR) environmentMR.SetActive(mr);
             foreach (var go in vrOnlyObjects) if (go) go.SetActive(!mr);
             foreach (var go in mrOnlyObjects) if (go) go.SetActive(mr);
 
-            // 2) Thumbstick mapping + rig.
-            //    MR: orbit OFF, rig back at its room pose (free space), sticks zoom the globe.
-            //    VR: zoom OFF, orbit ON (it places the rig on the sphere around the Earth).
+            // 3) VR: zoom OFF, orbit ON (it places the rig on the sphere around the Earth). MR: sticks zoom the globe.
             if (tabletopZoom) tabletopZoom.enabled = mr;
-            if (orbitalLocomotion)
+            if (!mr && orbitalLocomotion)
             {
-                if (mr)
-                {
-                    orbitalLocomotion.enabled = false;
-                    orbitalLocomotion.ResetToRoom();
-                }
-                else
-                {
-                    orbitalLocomotion.ResetView();      // Earth straight ahead at eye level, starting distance
-                    orbitalLocomotion.enabled = true;
-                }
+                orbitalLocomotion.ResetView();      // Earth straight ahead at eye level, starting distance
+                orbitalLocomotion.enabled = true;
+            }
+
+            // 4) First MR of the session: place globe + screens + platform on the gaze now. Later switches keep wherever they were dragged.
+            if (mr && mrNeedsFirstPlacement && mrPlacement)
+            {
+                mrNeedsFirstPlacement = false;
+                mrPlacement.Place();
             }
 
             // 3) Passthrough + camera background.

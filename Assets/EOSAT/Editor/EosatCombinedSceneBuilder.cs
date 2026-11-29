@@ -23,11 +23,11 @@ namespace Eosat.EditorTools
     ///   VR Orbit Rig                  OrbitalViewerLocomotion (off in MR, rig at room origin)
     ///     OVRCameraRig (passthrough)  the ONLY camera rig
     ///     Play Space Layout           placed on the user at start (EyeLevelSpawner); stays with the player in both modes
-    ///       Screen - Connection / Flight Map / Telemetry Data   (MR only; grab bar, laser grab + fast push/pull, SnapInteractor)
-    ///       Layout Slot 1..5          (SnapInteractable)
+    ///       Screen - Connection / Data Table / Flight Map / Telemetry Data   (MR only; 1.40 m arc, free placement, any edge drags)
+    ///     TrackingSpace > Start Menu (MR launch card)   (the only thing shown until START TABLETOP / START ORBIT)
     ///     Left / RightHandAnchor > Controller Button Callouts   (both modes; Controls toggles show / hide)
     ///     LeftHandAnchor > Wrist iPad           (VR only: telemetry, deploy toggles, camera target, Connections; Replay docked right)
-    ///   Environment_MR                White Platform, Globe Pivot (fixed-size Earth, rotate-in-place grab, mini Sun)
+    ///   Environment_MR                White Platform, Globe Anchor (placement + Move Ring drag) > Globe Pivot (spin in place, mini Sun)
     ///   Environment_VR                VR Earth, Spacecraft, Sun
     /// </summary>
     public static class EosatCombinedSceneBuilder
@@ -45,7 +45,7 @@ namespace Eosat.EditorTools
         const float GlobeScale = 3.5f;          // Earth radius 0.12 m -> 0.42 m (84 cm across)
         const float GlobeSwingGain = 2.25f;     // RotateInPlaceTransformer: degrees of Earth spin per degree of hand swing (laser + near grab)
         const float EarthDistance = 1.2f;       // metres in front of the eyes
-        const float ScreenRadius = 1.10f;       // screens / slots sit on an arc this far from the user: neighbours 0.82 m apart, clear of the globe
+        const float ScreenRadius = 1.40f;       // screens START on an arc this far from the user (free placement after): neighbours 1.05 m apart, clear of the globe
         // Telemetry Data screen: 1040 x 760 px at 0.66 mm per px = 0.69 x 0.50 m (room for the readout above the antenna bar).
         const float TeleW = 1040f, TeleH = 760f, TelePx = 0.00066f;
 
@@ -119,6 +119,7 @@ namespace Eosat.EditorTools
             var hub = mrTelemetry.GetComponent<TelemetryHub>();
             hub.historySeconds = TelemetryHub.MaxBufferSeconds;   // 7 s smoothing buffer only; no loading screen, straight to live
             hub.webSocketUri = "wss://ops.cgo.live/VR";           // client ops server (older scenes still had ws://127.0.0.1:8101/vr)
+            hub.source = DataSource.SimulatedLocal;               // Start Menu default; OPS LIVE switches to the WebSocket
             hub.staleAfterSeconds = TelemetryHub.PredictedAfterSeconds; hub.maxGapSeconds = TelemetryHub.PredictedAfterSeconds;
             EditorUtility.SetDirty(hub);
             Put(Find(scene, "EventSystem"), systems);
@@ -190,12 +191,19 @@ namespace Eosat.EditorTools
             // ================= MR: big Earth at eye level, satellite ON its orbit =================
             foreach (var old in globe.GetComponents<PlaceInFrontOnStart>()) Object.DestroyImmediate(old);
             foreach (var old in globe.GetComponents<EyeLevelSpawner>()) Object.DestroyImmediate(old);
+            // Globe Anchor = where the globe is (placement + Move Ring drag); Globe Pivot (child) = spin in place only.
+            var anchor = new GameObject("Globe Anchor");
+            anchor.transform.SetParent(envMR.transform, false);
+            anchor.transform.SetPositionAndRotation(new Vector3(0f, 1.15f, EarthDistance), Quaternion.identity);
+            // Ring interactions first, while the anchor has no other Grabbable / colliders below it to bind to.
+            BuildGlobeMoveRing(anchor, MakeTransparent("COMBINED_WindowBorder", Color.white), log);
+            globe.transform.SetParent(anchor.transform, false);
+            globe.transform.localPosition = Vector3.zero; globe.transform.localRotation = Quaternion.identity;
             globe.transform.localScale = Vector3.one * GlobeScale;
-            globe.transform.SetPositionAndRotation(new Vector3(0f, 1.15f, EarthDistance), Quaternion.identity);
-            var spawner = globe.AddComponent<EyeLevelSpawner>();
-            // Chest / table height, placed once: A / X never re-place it (they click UI; stray presses snapped the globe).
-            SetProps(spawner, ("target", globe.transform), ("head", centerT), ("forwardDistance", EarthDistance), ("heightOffset", -0.28f), ("rightOffset", 0f),
-                              ("recenterInput", false));
+            var spawner = anchor.AddComponent<EyeLevelSpawner>();
+            // Chest / table height. Placed only when a mode is launched from the Start Menu (headset on, looking ahead), never on its own.
+            SetProps(spawner, ("target", anchor.transform), ("head", centerT), ("forwardDistance", EarthDistance), ("heightOffset", -0.28f), ("rightOffset", 0f),
+                              ("recenterInput", false), ("spawnOnStart", false));
             // Fixed size: no thumbstick zoom (EnvironmentSwitcher auto-finds a TabletopZoom, so none may exist).
             foreach (var z in Object.FindObjectsByType<TabletopZoom>(FindObjectsInactive.Include)) Object.DestroyImmediate(z);
             foreach (var icon in globe.GetComponentsInChildren<ReticleDataIcon>(true)) Object.DestroyImmediate(icon);
@@ -299,6 +307,8 @@ namespace Eosat.EditorTools
             localTrail.target = mrSc.transform; localTrail.frame = mrSc.transform.parent;
             if (oldTrail) { mrSc.trail = null; Object.DestroyImmediate(oldTrail); EditorUtility.SetDirty(mrSc); }
             log.Add("MR trail: TrailRenderer (world space, 60 s) replaced by LocalSpaceTrail (40 s / 200 points, moves with the globe)");
+            // X-ray: yellow dot + ghost orbit drawn ONLY where the satellite / orbit is behind the solid MR Earth (ZTest Greater).
+            BuildXray(mrSc, line, globe, mrEarth, log);
 
             // White platform to walk on (MR only).
             var platform = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
@@ -349,49 +359,35 @@ namespace Eosat.EditorTools
             followers.GetArrayElementAtIndex(1).objectReferenceValue = platSpawner;
             spso.ApplyModifiedPropertiesWithoutUndo();
 
-            var slotLineMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/EOSAT/Materials/MR_Line.mat");
-            if (!slotLineMat) slotLineMat = AssetDatabase.GetBuiltinExtraResource<Material>("Sprites-Default.mat");
-            var barMat = MakeTransparent("COMBINED_GrabBar", new Color(1f, 1f, 1f, 0.45f));
+            var frameMat = MakeTransparent("COMBINED_WindowBorder", Color.white);       // alpha comes from WindowHoverBorder
             // Button callouts on both controllers (both modes); the Controls rows on the iPad and Telemetry Data toggle them.
             var callouts = BuildControllerCallouts(rigGo.transform.Find("TrackingSpace/LeftHandAnchor"), rigGo.transform.Find("TrackingSpace/RightHandAnchor"), centerT);
 
-            // Slots on an arc around the user: angle (deg, + = right), height above eye level, tilt.
-            // Spread a little wider than before: the screens grew (bigger fonts) and the Flight Map is 1.2 m wide.
-            // Four slots only (the old overhead slot 5 sat inside the globe and pulled screens onto it).
-            // Far left Connection, inner left Data Table, inner right Flight Map, far right Telemetry Data.
-            // 1.10 m arc at -86 / -42 / +42 / +86 deg: the far slots stay in front (z = +0.077 m), neighbours 0.82 m apart.
-            var slotDefs = new (float angle, float up, float tilt)[] { (-86f, 0f, 0f), (-42f, 0f, 0f), (42f, 0f, 0f), (86f, 0f, 0f) };
-            var slots = new List<SnapInteractable>();
-            for (int i = 0; i < slotDefs.Length; i++)
-            {
-                var d = slotDefs[i];
-                var slot = BuildSlot("Layout Slot " + (i + 1), layout.transform, slotLineMat);
-                Quaternion yaw = Quaternion.Euler(0f, d.angle, 0f);
-                slot.transform.localPosition = yaw * Vector3.forward * ScreenRadius + Vector3.up * d.up;
-                slot.transform.localRotation = yaw * Quaternion.Euler(d.tilt, 0f, 0f);
-                slots.Add(slot);
-            }
+            // Free placement, no snap slots: the screens START on a 1.40 m arc (far enough back to pull any of them closer).
+            // Far left Connection (-82), inner left Data Table (-38), inner right Flight Map (+38), far right Telemetry Data (+82);
+            // neighbours 44 deg apart = 1.05 m chord, all in front (z > 0), well clear of the 0.42 m globe 1.20 m ahead.
+            Pose Arc(float deg) { var yaw = Quaternion.Euler(0f, deg, 0f); return new Pose(yaw * Vector3.forward * ScreenRadius, yaw); }
 
             var screens = new List<GameObject>();
             // Screen 1 - Connection
-            var s1 = BuildScreen("Screen - Connection", layout.transform, slots[0], barMat, out var c1);
+            var s1 = BuildScreen("Screen - Connection", layout.transform, Arc(-82f), frameMat, out var c1);
             var conn = BuildConnectionUI(c1, hub);
             AddOverlay(c1, hub, mrSc, 0.55f);
             // Screen 2 - Flight Map
-            var s2 = BuildScreen("Screen - Flight Map", layout.transform, slots[2], barMat, out var c2, MapW, MapH, MapPx);
+            var s2 = BuildScreen("Screen - Flight Map", layout.transform, Arc(38f), frameMat, out var c2, MapW, MapH, MapPx);
             BuildFlightMapUI(c2, hub, mrSc, vrSc);
             AddOverlay(c2, hub, mrSc, 0.8f);
             // Replay (session log scrubber) - grabbable pop-up window, opened from the Data Table / iPad.
             var trackingSpace = rigGo.transform.Find("TrackingSpace");
             var replay = BuildReplayPanel(layout.transform, systems.transform, hub, deploy, out var mrReplayPanel);
             // Screen 3 - Telemetry Data
-            var s3 = BuildScreen("Screen - Telemetry Data", layout.transform, slots[3], barMat, out var c3, TeleW, TeleH, TelePx);
+            var s3 = BuildScreen("Screen - Telemetry Data", layout.transform, Arc(82f), frameMat, out var c3, TeleW, TeleH, TelePx);
             var tabletUi = BuildTelemetryUI(c3, hub, overlay, deploy, replay, callouts);
             foreach (var r in c3.GetComponentsInChildren<TelemetryReadoutUI>(true)) { r.spacecraft = mrSc; EditorUtility.SetDirty(r); }
             AddOverlay(c3, hub, mrSc, 0.8f);
             LanguageRow(c1, 724, 18, 240, 64);
             // Screen 0 - Data Table (connection + live key / value pairs at 1 Hz), taller for the extra rows
-            var s0 = BuildScreen("Screen - Data Table", layout.transform, slots[1], barMat, out var c0, ScreenW, 820f, Px);
+            var s0 = BuildScreen("Screen - Data Table", layout.transform, Arc(-38f), frameMat, out var c0, ScreenW, 820f, Px);
             BuildDataTableUI(c0, hub, deploy, replay);
             AddOverlay(c0, hub, mrSc, 0.55f);
             screens.AddRange(new[] { s0, s1, s2, s3 });
@@ -399,13 +395,13 @@ namespace Eosat.EditorTools
             {
                 QuickActionsAPI.AddRayCanvasInteraction(c.gameObject);
                 QuickActionsAPI.AddPokeCanvasInteraction(c.gameObject);
+                // Laser anywhere on the window fades its white border in.
+                var hb = c.GetComponentInParent<WindowHoverBorder>(true);
+                hb.contentInteractables = c.GetComponentsInChildren<IInteractableView>(true).OfType<MonoBehaviour>().ToArray();
+                EditorUtility.SetDirty(hb);
             }
-            // Slot outlines appear only while a screen is being dragged.
-            var hints = layout.AddComponent<LayoutSlotHints>();
-            hints.screens = screens.Select(s => s.transform).ToArray();
-            hints.outlines = slots.Select(s => (Renderer)s.GetComponent<LineRenderer>()).ToArray();
-            log.Add($"Screens: Data Table / Connection / Flight Map ({MapW * MapPx:0.00} x {MapH * MapPx:0.00} m) / Telemetry Data ({TeleW * TelePx:0.00} x {TeleH * TelePx:0.00} m) at {ScreenRadius} m; " +
-                    "border drag (laser or hand) = full 3D move, always upright; SnapInteractor; " + slots.Count + " layout slots (Connection far left, Telemetry far right)");
+            log.Add($"Screens: Data Table / Connection / Flight Map ({MapW * MapPx:0.00} x {MapH * MapPx:0.00} m) / Telemetry Data ({TeleW * TelePx:0.00} x {TeleH * TelePx:0.00} m) start on a {ScreenRadius} m arc (+-38 / +-82 deg); " +
+                    "no snap slots; laser or hand on ANY edge drags (4 ray grabs per screen), always upright; white border fades in on hover");
 
             // ---------- VR scene extras: translucent Earth, ground track, Earth vector, axes toggle ----------
             var vrEarth = envVR.GetComponentInChildren<EarthController>(true);
@@ -448,7 +444,8 @@ namespace Eosat.EditorTools
             ipadMount.SetActive(false);
 
             // Command banner (both modes): floats above the MR Earth, lazily follows the top of the view in VR. Never on the iPad.
-            BuildCommandBanner(centerT, trackingSpace, globe.transform, deploy);
+            var banner = BuildCommandBanner(centerT, trackingSpace, anchor.transform, deploy);
+            var startMenu = BuildStartMenu(trackingSpace, centerT, cam, hub);
             // Both Controls rows (MR Telemetry Data + wrist iPad) mirror the shared shown state on both controllers.
             var controlsRows = Object.FindObjectsByType<Toggle>(FindObjectsInactive.Include).Where(t => t.name == "Row Controls").ToArray();
             foreach (var co in rigGo.GetComponentsInChildren<ControllerButtonCallouts>(true)) { co.toggles = controlsRows; EditorUtility.SetDirty(co); }
@@ -504,10 +501,15 @@ namespace Eosat.EditorTools
             // VR: wrist iPad only (the guide is shown from the iPad toggle and hides itself in MR). MR: the floating screens.
             SetArray(sso.FindProperty("vrOnlyObjects"), ipadMount, statusHud);
             SetArray(sso.FindProperty("mrOnlyObjects"), s0, s1, s2, s3, mrReplayPanel);
+            // Start Menu first: nothing else shows (and B / Y / V do nothing) until START TABLETOP or START ORBIT.
+            sso.FindProperty("waitForStartMenu").boolValue = true;
+            sso.FindProperty("mrPlacement").objectReferenceValue = spawner;
+            SetArray(sso.FindProperty("sessionObjects"), banner);
             sso.ApplyModifiedPropertiesWithoutUndo();
+            startMenu.switcher = sw; EditorUtility.SetDirty(startMenu);
             tabletUi.switcher = sw; EditorUtility.SetDirty(tabletUi);
             ipadUi.switcher = sw; EditorUtility.SetDirty(ipadUi);
-            log.Add("Switcher: start MR; VR background black (procedural skybox with its own sun disc removed)");
+            log.Add("Switcher: waits for the Start Menu, then MR or VR; MR resets the rig to room space BEFORE showing MR; first MR places the globe on the gaze");
 
             // Desktop preview (no headset): nothing to pin to the view any more; screens are clickable with the mouse.
             var fb = fallbackGo ? fallbackGo.GetComponent<MrDesktopFallback>() : null;
@@ -518,15 +520,18 @@ namespace Eosat.EditorTools
                 EditorUtility.SetDirty(fb);
             }
 
-            envMR.SetActive(true);
+            // Saved state = Start Menu open: environments, screens, HUD, iPad and banner all off until a mode is launched.
+            envMR.SetActive(false);
             envVR.SetActive(false);
+            foreach (var go in new[] { s0, s1, s2, s3, statusHud, banner }) go.SetActive(false);
 
             int rigs = Object.FindObjectsByType<OVRCameraRig>(FindObjectsInactive.Include).Length;
             int mains = Object.FindObjectsByType<Camera>(FindObjectsInactive.Include).Count(c => c.CompareTag("MainCamera"));
             int listeners = Object.FindObjectsByType<AudioListener>(FindObjectsInactive.Include).Count(a => a.enabled);
             int dirLights = Object.FindObjectsByType<Light>(FindObjectsInactive.Include).Count(l => l.type == LightType.Directional);
             int snapI = Object.FindObjectsByType<SnapInteractor>(FindObjectsInactive.Include).Length;
-            log.Add($"Check: {rigs} OVRCameraRig, {mains} MainCamera, {listeners} AudioListener, {dirLights} directional lights (1 per environment), {snapI} SnapInteractors, {slots.Count} SnapInteractables");
+            int snapA = Object.FindObjectsByType<SnapInteractable>(FindObjectsInactive.Include).Length;
+            log.Add($"Check: {rigs} OVRCameraRig, {mains} MainCamera, {listeners} AudioListener, {dirLights} directional lights (1 per environment), {snapI} SnapInteractors, {snapA} SnapInteractables");
 
             log.Add($"Localization: LocalizedText on {LocalizeStaticTexts()} static labels");
             EditorSceneManager.MarkSceneDirty(scene);
@@ -543,12 +548,12 @@ namespace Eosat.EditorTools
         // Screens, grab bars, slots
         // =====================================================================================
 
-        static GameObject BuildScreen(string name, Transform parent, SnapInteractable startSlot, Material barMat, out Canvas canvas,
+        static GameObject BuildScreen(string name, Transform parent, Pose start, Material frameMat, out Canvas canvas,
                                       float w = ScreenW, float h = ScreenH, float px = Px)
         {
             var root = new GameObject(name);
             root.transform.SetParent(parent, false);
-            if (startSlot) root.transform.SetLocalPositionAndRotation(startSlot.transform.localPosition, startSlot.transform.localRotation);
+            root.transform.SetLocalPositionAndRotation(start.position, start.rotation);
             var rb = root.AddComponent<Rigidbody>();
             rb.isKinematic = true; rb.useGravity = false; rb.interpolation = RigidbodyInterpolation.Interpolate;
 
@@ -564,36 +569,41 @@ namespace Eosat.EditorTools
             crt.localScale = Vector3.one * px;
             var bg = Stretch(crt, "Background"); Img(bg, PanelBg, true);
 
-            // Invisible drag border all round the screen (like a desktop window frame), plus the visible pill at the bottom.
-            // These strips are the ONLY colliders of the screen, so clicks inside the canvas never start a drag.
+            // Drag rim: four 5.5 cm strips just OUTSIDE the canvas (like a desktop window frame). They are the ONLY colliders
+            // of the screen, so clicks on buttons / sliders inside never start a drag. Each has a translucent white frame quad.
             float halfH = h * px * 0.5f, halfW = w * px * 0.5f;
-            const float Rim = 0.05f, Depth = 0.03f;
-            var border = new GameObject("Drag Border (point + trigger / pinch on the edge to move)");
+            const float Rim = 0.055f, Depth = 0.03f;
+            var border = new GameObject("Drag Border (laser or hand on any edge to move)");
             border.transform.SetParent(root.transform, false);
-            void Strip(string n, Vector3 pos, Vector3 size)
+            var strips = new List<Collider>();
+            var frame = new List<Renderer>();
+            void Strip(string n, Vector3 pos, Vector2 size)
             {
                 var sgo = new GameObject(n); sgo.transform.SetParent(border.transform, false); sgo.transform.localPosition = pos;
-                sgo.AddComponent<BoxCollider>().size = size;
+                var col = sgo.AddComponent<BoxCollider>(); col.size = new Vector3(size.x, size.y, Depth);
+                strips.Add(col);
+                var q = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                q.name = "Frame (visual)";
+                Object.DestroyImmediate(q.GetComponent<Collider>());
+                q.transform.SetParent(sgo.transform, false);
+                q.transform.localPosition = new Vector3(0f, 0f, -0.001f);                  // just in front, toward the user
+                q.transform.localScale = new Vector3(size.x, size.y, 1f);
+                var r = q.GetComponent<Renderer>(); r.sharedMaterial = frameMat; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.enabled = false;                                                         // WindowHoverBorder fades it in
+                frame.Add(r);
             }
-            Strip("Top", new Vector3(0f, halfH + Rim * 0.5f, 0f), new Vector3(w * px + 2f * Rim, Rim, Depth));
-            Strip("Bottom (with pill)", new Vector3(0f, -halfH - 0.03f, 0f), new Vector3(w * px + 2f * Rim, 0.06f, Depth));
-            Strip("Left", new Vector3(-halfW - Rim * 0.5f, 0f, 0f), new Vector3(Rim, h * px, Depth));
-            Strip("Right", new Vector3(halfW + Rim * 0.5f, 0f, 0f), new Vector3(Rim, h * px, Depth));
-            var pill = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            pill.name = "Pill (visual)";
-            Object.DestroyImmediate(pill.GetComponent<Collider>());
-            pill.transform.SetParent(border.transform, false);
-            pill.transform.localPosition = new Vector3(0f, -halfH - 0.03f, 0f);
-            pill.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
-            pill.transform.localScale = new Vector3(0.022f, 0.15f, 0.022f);                         // 30 cm long, 2.2 cm thick
-            var pr = pill.GetComponent<Renderer>(); pr.sharedMaterial = barMat; pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            float fullW = w * px + 2f * Rim;
+            Strip("Top", new Vector3(0f, halfH + Rim * 0.5f, 0f), new Vector2(fullW, Rim));
+            Strip("Bottom", new Vector3(0f, -halfH - Rim * 0.5f, 0f), new Vector2(fullW, Rim));
+            Strip("Left", new Vector3(-halfW - Rim * 0.5f, 0f, 0f), new Vector2(Rim, h * px));
+            Strip("Right", new Vector3(halfW + Rim * 0.5f, 0f, 0f), new Vector2(Rim, h * px));
 
-            // ISDK: near grab + laser (ray) grab on the border. Laser: the grabbed point rides the ray (sideways, up / down)
+            // ISDK: near grab + one laser (ray) grab PER EDGE. Laser: the grabbed point rides the ray (sideways, up / down)
             // plus push / pull; near grab moves it freely. UprightPanelTransformer: never pitches or rolls, keeps facing you.
             QuickActionsAPI.AddGrabInteraction(root);
-            QuickActionsAPI.AddRayGrabInteraction(root);
             var mover = root.AddComponent<RayPanelMoveProvider>();
-            foreach (var ri in root.GetComponentsInChildren<RayInteractable>(true)) { ri.InjectOptionalMovementProvider(mover); EditorUtility.SetDirty(ri); }
+            mover.minDistance = 0.45f; mover.maxDistance = 2.4f;
+            RayGrabPerCollider(root, strips, mover, 0);
             foreach (var dg in root.GetComponentsInChildren<DistanceGrabInteractable>(true)) { dg.InjectOptionalMovementProvider(mover); EditorUtility.SetDirty(dg); }
             var upright = root.AddComponent<UprightPanelTransformer>();
             var grabbable = root.GetComponent<Grabbable>();
@@ -604,39 +614,155 @@ namespace Eosat.EditorTools
                 SetProps(grabbable, ("_oneGrabTransformer", upright), ("_twoGrabTransformer", upright));
                 EditorUtility.SetDirty(grabbable);
             }
-
-            if (!startSlot) return root;                                    // free window (Replay): no layout slots
-            // Drag & drop: this screen can be dropped into any Layout Slot (SnapInteractable).
-            var snapGo = new GameObject("ISDK_SnapInteractor");
-            snapGo.transform.SetParent(root.transform, false);
-            var snap = snapGo.AddComponent<SnapInteractor>();
-            snap.InjectAllSnapInteractor(grabbable, rb);
-            snap.InjectOptionalSnapPoseTransform(root.transform);
-            var sso = new SerializedObject(snap);
-            var def = sso.FindProperty("_defaultInteractable"); if (def != null) def.objectReferenceValue = startSlot;
-            sso.ApplyModifiedPropertiesWithoutUndo();
+            var hover = root.AddComponent<WindowHoverBorder>();
+            hover.frame = frame.ToArray();
+            hover.edgeInteractables = root.GetComponentsInChildren<IInteractableView>(true).OfType<MonoBehaviour>().ToArray();   // canvas ones are added later
             return root;
         }
 
-        static SnapInteractable BuildSlot(string name, Transform parent, Material lineMat)
+        // QuickActions binds a ray grab to ONE collider. Give every collider its own copy (under that collider), all driving the
+        // same Grabbable and movement provider, so ANY edge / the whole ring can be grabbed with the laser.
+        static List<RayInteractable> RayGrabPerCollider(GameObject owner, IList<Collider> cols, IMovementProvider mover, int tiebreaker)
         {
-            var go = new GameObject(name);
-            go.transform.SetParent(parent, false);
-            var rb = go.AddComponent<Rigidbody>(); rb.isKinematic = true; rb.useGravity = false;
-            float w = ScreenW * Px, h = ScreenH * Px;
-            // Trigger where a screen's grab bar ends up: dropping the bar inside it snaps the screen to this slot.
-            var col = go.AddComponent<BoxCollider>(); col.isTrigger = true;
-            col.center = new Vector3(0f, -h * 0.5f - 0.03f, 0f); col.size = new Vector3(0.28f, 0.20f, 0.16f);   // small: snaps only when dropped right there
-            var snap = go.AddComponent<SnapInteractable>();
-            snap.InjectAllSnapInteractable(rb);
-            // Faint outline so you can see where the slots are.
-            var lr = go.AddComponent<LineRenderer>();
-            lr.useWorldSpace = false; lr.loop = true; lr.positionCount = 4;
-            lr.SetPositions(new[] { new Vector3(-w / 2, -h / 2, 0), new Vector3(-w / 2, h / 2, 0), new Vector3(w / 2, h / 2, 0), new Vector3(w / 2, -h / 2, 0) });
-            lr.widthMultiplier = 0.004f; lr.sharedMaterial = lineMat;
-            lr.startColor = lr.endColor = new Color(1f, 1f, 1f, 0.22f);
+            var before = new HashSet<RayInteractable>(owner.GetComponentsInChildren<RayInteractable>(true));
+            QuickActionsAPI.AddRayGrabInteraction(owner);
+            var added = owner.GetComponentsInChildren<RayInteractable>(true).First(r => !before.Contains(r));
+            var template = added.gameObject;
+            var result = new List<RayInteractable>();
+            for (int i = 0; i < cols.Count; i++)
+            {
+                var go = i == 0 ? template : Object.Instantiate(template);
+                go.name = "ISDK_RayGrabInteraction (" + cols[i].name + ")";
+                go.transform.SetParent(cols[i].transform, false);
+                go.transform.localPosition = Vector3.zero; go.transform.localRotation = Quaternion.identity; go.transform.localScale = Vector3.one;
+                foreach (var cs in go.GetComponentsInChildren<ColliderSurface>(true)) SetProps(cs, ("_collider", cols[i]));
+                var ri = go.GetComponentInChildren<RayInteractable>(true);
+                ri.InjectOptionalMovementProvider(mover);
+                var so = new SerializedObject(ri); var tb = so.FindProperty("_tiebreakerScore");
+                if (tb != null) { tb.intValue = tiebreaker; so.ApplyModifiedPropertiesWithoutUndo(); }
+                EditorUtility.SetDirty(ri);
+                result.Add(ri);
+            }
+            return result;
+        }
+
+        // ---------------- Globe Move Ring: hover / grab under the globe to move it (the Earth itself only spins) ----------------
+        static void BuildGlobeMoveRing(GameObject anchor, Material ringMat, List<string> log)
+        {
+            var rb = anchor.AddComponent<Rigidbody>();
+            rb.isKinematic = true; rb.useGravity = false; rb.interpolation = RigidbodyInterpolation.Interpolate;
+            var ring = new GameObject("Globe Move Ring (hover & grab to move globe)");
+            ring.transform.SetParent(anchor.transform, false);
+            ring.transform.localPosition = new Vector3(0f, -0.48f, 0f);                   // 6 cm under the 0.42 m Earth's south pole
+            var col = ring.AddComponent<BoxCollider>(); col.size = new Vector3(0.52f, 0.06f, 0.52f);
+            var lr = ring.AddComponent<LineRenderer>();
+            lr.useWorldSpace = false; lr.loop = true; lr.positionCount = 64;
+            for (int i = 0; i < 64; i++) { float a = i * Mathf.PI * 2f / 64f; lr.SetPosition(i, new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * 0.24f); }
+            lr.widthMultiplier = 0.018f; lr.sharedMaterial = ringMat; lr.numCornerVertices = 2;
             lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            return snap;
+
+            QuickActionsAPI.AddGrabInteraction(anchor);                                     // near hand / controller grab on the ring
+            var mover = anchor.AddComponent<RayPanelMoveProvider>();
+            mover.minDistance = 0.45f; mover.maxDistance = 2.4f;
+            RayGrabPerCollider(anchor, new List<Collider> { col }, mover, 5);              // beats the Earth's -10 when aiming under the globe
+            foreach (var dg in anchor.GetComponentsInChildren<DistanceGrabInteractable>(true)) { dg.InjectOptionalMovementProvider(mover); EditorUtility.SetDirty(dg); }
+            var upright = anchor.AddComponent<UprightPanelTransformer>();
+            upright.faceUser = false;                                                       // pure XYZ move: the polar axis never tilts or turns
+            var grabbable = anchor.GetComponent<Grabbable>();
+            if (grabbable)
+            {
+                grabbable.InjectOptionalKinematicWhileSelected(true);
+                grabbable.InjectOptionalThrowWhenUnselected(false);
+                SetProps(grabbable, ("_oneGrabTransformer", upright), ("_twoGrabTransformer", upright));
+                EditorUtility.SetDirty(grabbable);
+            }
+            var hover = anchor.AddComponent<WindowHoverBorder>();
+            hover.frame = new Renderer[] { lr };
+            hover.edgeInteractables = anchor.GetComponentsInChildren<IInteractableView>(true).OfType<MonoBehaviour>().ToArray();
+            hover.restAlpha = 0.18f; hover.contentHoverAlpha = 0.18f; hover.edgeHoverAlpha = 0.65f; hover.grabAlpha = 0.90f;
+            log.Add("MR globe: Globe Anchor (placement + Move Ring drag, upright, 0.45-2.4 m) holds Globe Pivot (spin in place); ring ray tiebreaker +5");
+        }
+
+        // ---------------- X-ray: satellite dot + ghost orbit visible only behind the solid MR Earth ----------------
+        static void BuildXray(SpacecraftController mrSc, LineRenderer trail, GameObject globe, EarthController mrEarth, List<string> log)
+        {
+            var shader = Shader.Find("EOSAT/OccludedOverlay");
+            if (!shader) { log.Add("MISSING: EOSAT/OccludedOverlay shader - no X-ray"); Debug.LogError("[EOSAT Combined] EOSAT/OccludedOverlay shader not found"); return; }
+            Material Mat(string name, Color c, UnityEngine.Rendering.CullMode cull)
+            {
+                string path = $"Assets/EOSAT/Materials/{name}.mat";
+                var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (!m) { m = new Material(shader); AssetDatabase.CreateAsset(m, path); }
+                m.shader = shader; m.SetColor("_BaseColor", c); m.SetFloat("_Cull", (float)cull);
+                m.renderQueue = 3100;
+                EditorUtility.SetDirty(m);
+                return m;
+            }
+            // Front faces only on the dot: it is larger than the satellite body, so it never shows through the satellite's own model.
+            var dotMat = Mat("COMBINED_SatXrayMarker", new Color(1f, 0.88f, 0.18f, 0.92f), UnityEngine.Rendering.CullMode.Back);
+            var ghostMat = Mat("COMBINED_OrbitXrayGhost", new Color(1f, 0.88f, 0.35f, 0.28f), UnityEngine.Rendering.CullMode.Off);
+
+            var dot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            dot.name = "Satellite X-Ray Marker (behind Earth)";
+            Object.DestroyImmediate(dot.GetComponent<Collider>());
+            dot.transform.SetParent(mrSc.transform, false);
+            float s = mrSc.transform.lossyScale.x;
+            dot.transform.localScale = Vector3.one * (0.028f / Mathf.Max(1e-4f, s));     // 2.8 cm across in the room
+            var dr = dot.GetComponent<Renderer>(); dr.sharedMaterial = dotMat; dr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; dr.receiveShadows = false;
+
+            int ghosts = 0;
+            var lines = new List<LineRenderer> { trail };
+            var orbitPath = globe.GetComponentsInChildren<LineRenderer>(true).FirstOrDefault(l => l.name.StartsWith("Orbit Path"));
+            if (orbitPath) lines.Add(orbitPath);
+            foreach (var src in lines)
+            {
+                if (!src) continue;
+                var g = new GameObject("X-Ray Ghost (behind Earth)");
+                g.transform.SetParent(src.transform, false);
+                var gl = g.AddComponent<LineRenderer>();
+                gl.useWorldSpace = src.useWorldSpace; gl.loop = src.loop; gl.widthCurve = src.widthCurve; gl.widthMultiplier = src.widthMultiplier;
+                gl.sharedMaterial = ghostMat; gl.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; gl.positionCount = 0;
+                g.AddComponent<XrayLineGhost>().source = src;
+                ghosts++;
+            }
+            var earthMat = mrEarth && mrEarth.earthBody && mrEarth.earthBody.GetComponent<Renderer>() ? mrEarth.earthBody.GetComponent<Renderer>().sharedMaterial : null;
+            bool depth = earthMat && earthMat.renderQueue < 3100 && (!earthMat.HasProperty("_ZWrite") || earthMat.GetFloat("_ZWrite") > 0.5f);
+            log.Add($"MR X-ray: yellow satellite dot + {ghosts} ghost orbit line(s) drawn only behind the Earth; Earth writes depth: {depth}");
+        }
+
+        // ---------------- MR Start Menu: the only thing visible until a mode is launched ----------------
+        static StartMenuController BuildStartMenu(Transform trackingSpace, Transform centerEye, Camera cam, TelemetryHub hub)
+        {
+            var cgo = new GameObject("Start Menu (MR launch card)", typeof(RectTransform));
+            cgo.transform.SetParent(trackingSpace, false);
+            var place = cgo.AddComponent<ComfortPlacement>();
+            place.head = centerEye; place.distance = 1.0f; place.up = 0f; place.follow = false;    // placed once, facing the eyes
+            var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace; canvas.sortingOrder = 20; canvas.worldCamera = cam;
+            var scaler = cgo.AddComponent<CanvasScaler>(); scaler.dynamicPixelsPerUnit = 2f;
+            cgo.AddComponent<GraphicRaycaster>();
+            var rt = (RectTransform)cgo.transform;
+            rt.sizeDelta = new Vector2(900, 620); rt.localScale = Vector3.one * 0.0006f;          // 0.54 x 0.37 m at 1 m
+            Img(Stretch(rt, "Background"), PanelBg, true);
+            Txt(rt, "Title", "<b>EOSAT-1</b>", 60, TextAnchor.MiddleLeft, TextCol, 40, 26, 520, 80);
+            Txt(rt, "Subtitle", "Mission Operations XR", 30, TextAnchor.MiddleLeft, Dim, 40, 104, 560, 44);
+            LanguageRow(cgo.GetComponent<Canvas>(), 620, 34, 240, 64);
+            Txt(rt, "Source Header", "<color=#4DC8FF>DATA SOURCE</color>", 22, TextAnchor.MiddleLeft, TextCol, 40, 176, 820, 34);
+            var sim = Btn(rt, "Button Simulation", "SIMULATION (local)", 40, 214, 400, 80, Accent, 28);
+            var ops = Btn(rt, "Button Ops Live", "OPS LIVE", 460, 214, 400, 80, Idle, 28);
+            var status = Txt(rt, "Source Status", "", 20, TextAnchor.MiddleLeft, Dim, 40, 300, 820, 34);
+            var mrBtn = Btn(rt, "Button Start Tabletop", "START TABLETOP (MR)", 40, 360, 400, 120, Accent, 30);
+            var vrBtn = Btn(rt, "Button Start Orbit", "START ORBIT (VR)", 460, 360, 400, 120, Idle, 30);
+            Txt(rt, "Hint", "Point the laser and pull the trigger. B / Y switches mode later.", 20, TextAnchor.MiddleLeft, Dim, 40, 510, 820, 60);
+            var menu = cgo.AddComponent<StartMenuController>();
+            menu.hub = hub; menu.placement = place; menu.simulationButton = sim; menu.opsButton = ops; menu.sourceStatus = status;
+            menu.idleColor = Idle; menu.activeColor = Accent;
+            UnityEventTools.AddPersistentListener(sim.onClick, menu.UseSimulation);
+            UnityEventTools.AddPersistentListener(ops.onClick, menu.UseOpsLive);
+            UnityEventTools.AddPersistentListener(mrBtn.onClick, menu.StartTabletop);
+            UnityEventTools.AddPersistentListener(vrBtn.onClick, menu.StartOrbit);
+            QuickActionsAPI.AddRayCanvasInteraction(cgo);
+            QuickActionsAPI.AddPokeCanvasInteraction(cgo);
+            return menu;
         }
 
         static void AddOverlay(Canvas canvas, TelemetryHub hub, SpacecraftController sc, float dim)
@@ -1084,7 +1210,7 @@ namespace Eosat.EditorTools
         }
 
         // ---------------- Command banner: above the MR Earth, or lazily following the top of the view in VR ----------------
-        static void BuildCommandBanner(Transform centerEye, Transform trackingSpace, Transform mrGlobe, SatelliteDeployControl deploy)
+        static GameObject BuildCommandBanner(Transform centerEye, Transform trackingSpace, Transform mrGlobe, SatelliteDeployControl deploy)
         {
             var cgo = new GameObject("Command Queue Banner (above the Earth / top of view)", typeof(RectTransform));
             cgo.transform.SetParent(trackingSpace, false);
@@ -1098,6 +1224,7 @@ namespace Eosat.EditorTools
             var text = Txt(rt, "Text", "", 28, TextAnchor.MiddleCenter, TextCol, 20, 8, 1260, 134);
             var banner = cgo.AddComponent<CommandQueueBanner>();
             banner.deploy = deploy; banner.text = text;
+            return cgo;
         }
 
         // ---------------- Replay: fixed MR tabletop console + VR panel docked left of the wrist iPad ----------------
@@ -1263,7 +1390,7 @@ namespace Eosat.EditorTools
             ControllerButtonCallouts.CalloutDef D(string id, string hint, Vector3 at, Vector3 label, string mr, string vr, bool hideInVR = false) =>
                 new ControllerButtonCallouts.CalloutDef { id = id, anchorChildHint = hint, fallbackAnchorLocal = at, labelOffsetLocal = label,
                                                           mrLabel = mr, vrLabel = vr, hideInVR = hideInVR };
-            const string trig = "Laser click UI · Drag panel border · Laser-spin globe";
+            const string trig = "Click UI / Drag Border or Globe Ring / Spin Globe";
             const string grip = "Near-hand grab globe (spin) or panel border";
             const string stickUi = "On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth";
             var left = new[]

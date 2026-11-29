@@ -191,7 +191,12 @@ namespace Eosat
             ["dup"] = "doublons", ["power"] = "puissance", ["commands"] = "commandes", ["Phase"] = "Phase", ["Power"] = "Puissance",
             ["Panel A / B power"] = "Puissance panneaux A / B", ["Log"] = "Journal", ["No TelemetryHub"] = "Aucun TelemetryHub",
             // Connection screen
-            ["SIMULATION (local)"] = "SIMULATION (local)", ["e.g. 8.232.20.196/VR"] = "ex. 8.232.20.196/VR", ["IP or IP/VR"] = "IP ou IP/VR",
+            ["SIMULATION (local)"] = "SIMULATION (locale)", ["e.g. 8.232.20.196/VR"] = "ex. 8.232.20.196/VR", ["IP or IP/VR"] = "IP ou IP/VR",
+            // Start Menu (Pass 3)
+            ["Mission Operations XR"] = "Opérations de mission XR", ["DATA SOURCE"] = "SOURCE DE DONNÉES", ["OPS LIVE"] = "OPS EN DIRECT",
+            ["START TABLETOP (MR)"] = "LANCER LA TABLE (RM)", ["START ORBIT (VR)"] = "LANCER L'ORBITE (RV)",
+            ["Point the laser and pull the trigger. B / Y switches mode later."] = "Pointez le laser et appuyez sur la gâchette. B / Y change de mode ensuite.",
+            ["Click UI / Drag Border or Globe Ring / Spin Globe"] = "Cliquer l'interface / Glisser un bord ou l'anneau du globe / Tourner le globe",
         };
 
         static Regex phrase;

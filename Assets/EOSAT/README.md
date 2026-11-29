@@ -67,7 +67,7 @@ Everything below is built by **EOSAT > Build Combined Scene (MR tabletop + VR or
 - `Grabbable`: One Grab Transformer **and** Two Grab Transformer = `RotateInPlaceTransformer`. Grabbing spins **only the Earth** about its polar axis (`EarthController.userSpinDeg`); the globe, orbit, satellite and mini Sun never move. Swing Gain 3.5 = degrees of spin per degree of hand movement around the axis.
 - `MrSunLight`: Marker Distance 0.9 m. The `Sun` sphere is no longer in `TelemetryOverlay > Extra Data Objects`, so it is always visible.
 
-**3. Laser vs grab bar** (each `Screen - …` root and the Replay window): `RayDepthOnlyProvider` is the Movement Provider of the `RayInteractable` / `DistanceGrabInteractable`. The laser can only push / pull the panel along the ray (Push Pull Gain 5, or a thumbstick) and tilt it (pitch / roll from the wrist); it never drags it sideways. Grabbing the grab bar directly (near grab) moves it freely and can drop it in a layout slot.
+**3. Moving screens** (each `Screen - …` root): see *Nov 29 update* below. Each of the 4 edge strips takes a laser grab (`RayPanelMoveProvider`) or a near grab. There are no layout slots.
 
 **4. Data + deployables**
 - `Systems/Deployables Control`: Deployables = MR model, Mirrors = VR spacecraft, Hub = Telemetry. A missing hub or animator is found or warned about at runtime. Manual overrides clear on a source switch or when data returns.
@@ -145,6 +145,15 @@ Passes and eclipses come from `OrbitPredictor`: circular propagation of the obse
 **EN / FR**: there is a "FRANÇAIS" toggle (`LanguageToggle`) on the Connection screen and the iPad. Code-set text goes through `LocalizationManager.Tr()`. Static labels have `LocalizedText`. Add new translations to `LocalizationManager.Fr` (English phrase → French). The choice is saved in PlayerPrefs.
 
 **Controller callouts**: `Left/RightHandAnchor/Controller Button Callouts` > `ControllerButtonCallouts`. Dark pill labels joined to each button by a curved line; text follows the mode (MR / VR) and language. Grip is hidden in VR, Left Wrist in MR, and the set hides while the controller is untracked. Button spots (`fallbackAnchorLocal`) and label spots (`labelOffsetLocal`) are controller-local metres: tune them in the Inspector for Quest 2 vs Quest 3 controllers.
+
+## Nov 29 update (Start Menu, window edges, Globe Anchor, x-ray)
+
+- **Start Menu** (`Start Menu (MR launch card)`, `StartMenuController`): the only thing shown at launch, 1.0 m ahead at eye height, in passthrough. It has the title, EN / FR, the data source (**SIMULATION (local)**, the default, or **OPS LIVE** `wss://ops.cgo.live/VR`), then **START TABLETOP (MR)** or **START ORBIT (VR)**. Until a mode is picked, everything else is hidden and B / Y / V do nothing (`EnvironmentSwitcher.waitForStartMenu`, `ReadyToSwitch`, `BeginSession`).
+- **MR placement**: the globe and screens are placed once, from your gaze, the first time MR starts (Start Tabletop, or the first switch to MR after Start Orbit). After that `EyeLevelSpawner` never re-places by itself (no HMD-mounted re-place). Switching to MR always resets the VR orbit camera to the room first (`ResetToRoom`).
+- **Screens**: they start on a 1.40 m arc at -82 / -38 / +38 / +82°. Grab any edge (top, bottom, left or right; 5.5 cm strips) with the laser or a hand. The grabbed point rides the laser, and the stick or a hand push / pull sets the distance (0.45 to 2.4 m). There is no pill and no snap slot. A white border (`WindowHoverBorder`) is hidden at rest, faint on canvas hover, stronger on edge hover and strongest while grabbed.
+- **Globe**: `Globe Anchor` (placement and move) holds `Globe Pivot` (spin only). Grab the faint ring under the Earth (`Globe Move Ring`) to move the whole globe, which stays upright. Grab the Earth itself to spin it.
+- **X-ray**: a 2.8 cm yellow dot on the MR satellite and a ghost orbit line show through the Earth when they are behind it (`EOSAT/OccludedOverlay`, ZTest Greater). The MR Earth must stay opaque so it writes depth.
+- **VR Status HUD**: it no longer follows the head.
 
 ## Credits
 - Earth day and night textures: NASA Blue Marble / Earth at Night derived maps, via the three.js examples repository (MIT).

@@ -95,10 +95,11 @@ namespace Eosat
 
         string Line1()
         {
-            string link = spacecraft.Stalled ? "<color=#ffbf33>STALLED</color>"
-                        : spacecraft.Predicting ? "<color=#ffbf33>LATE</color>"
-                        : "<color=#66ff88>LIVE</color>";
-            return $"{link}  {hub.SourceLabel}  {hub.PacketRateHz:F1} Hz     {EciMath.FormatUtc(spacecraft.DisplayUnix)}     Alt {spacecraft.AltitudeKm:F0} km";
+            // Same freshness pill and provenance as the combined scene (LIVE / SIM REPLAY / DELAYED / PREDICTED / SIGNAL LOST).
+            string pill = $"<color={hub.DisplayColorHex}><b>{hub.DisplayLabel}</b></color>";
+            string age = hub.Display == DisplayState.Delayed || hub.Display == DisplayState.Predicted || hub.Display == DisplayState.SignalLost
+                ? $"  last data {hub.LastDataUtc}" : "";
+            return LocalizationManager.Tr($"{pill}{age}   Source: {hub.ActiveSourceLabel} {hub.ActiveEndpointDetail}   {hub.PacketRateHz:F1} Hz     {EciMath.FormatUtc(spacecraft.DisplayUnix)}     Alt {spacecraft.AltitudeKm:F0} km");
         }
 
         string Line2()
@@ -108,10 +109,16 @@ namespace Eosat
                 ? (deployables.Antenna == AntennaState.Jammed ? "<color=#ff5544>JAMMED</color>"
                    : Describe(deployables.Antenna.ToString(), deployables.AntennaMoving, deployables.AntennaFraction))
                 : "?";
-            string power = spacecraft.InEclipse ? "<color=#8899ff>ECLIPSE</color>" : "<color=#ffe066>SUNLIGHT</color>";
             var s = spacecraft.Latest;
+            bool eclipse = s != null && s.hasEclipse ? s.eclipse : spacecraft.InEclipse;
+            string light = eclipse ? "<color=#8899ff>ECLIPSE</color>" : "<color=#ffe066>SUNLIT</color>";
+            var p = hub.LatestPower;
+            string power = p != null && Time.time - p.receivedRealtime < 15f
+                ? $"Batt {(float.IsNaN(p.BatterySocPct) ? "--" : p.BatterySocPct.ToString("0"))}%  Bus {(float.IsNaN(p.BusVoltage) ? "--" : p.BusVoltage.ToString("0.0"))} V"
+                : "<color=#6F7A8A>POWER (8103): NO STREAM</color>";
             string mode = s != null && !string.IsNullOrEmpty(s.aocsMode) ? $"     AOCS {s.aocsMode}" : "";
-            return $"Panels {panels}     Antenna {antenna}     {power}     Spin {spacecraft.PhysicalSpinDegPerSec:F1} deg/s{mode}";
+            string roll = s != null && s.hasVelEci ? $"     Roll {EciMath.LvlhEulerDeg(s.posEciKm, s.velEciKmS, s.qx, s.qy, s.qz, s.qw).x:+0.0;-0.0}°" : "";
+            return LocalizationManager.Tr($"Solar panel {panels}     Antenna {antenna}     {light}     {power}     Spin {spacecraft.PhysicalSpinDegPerSec:F1} deg/s{mode}{roll}");
         }
 
         static string Describe(string state, bool moving, float fraction) =>

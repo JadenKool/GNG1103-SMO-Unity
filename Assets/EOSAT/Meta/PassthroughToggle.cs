@@ -32,6 +32,8 @@ namespace Eosat.Meta
         [SerializeField] GameObject[] vrOnlyObjects = Array.Empty<GameObject>();
         [Tooltip("Background colour used when no headset is running (desktop preview has no camera feed).")]
         [SerializeField] Color desktopBackground = new Color(0.36f, 0.34f, 0.32f, 1f);
+        [Tooltip("Star-field sky shown in MR when there is no camera feed, instead of the grey. Made by EOSAT > Space Background for MR Tabletop.")]
+        [SerializeField] Material noPassthroughSkybox;
 
         [Header("Input")]
         [Tooltip("Clicking either thumbstick toggles by default. Hands have no thumbstick: call Toggle() from a tablet button.")]
@@ -84,7 +86,8 @@ namespace Eosat.Meta
         void Update()
         {
             // Passthrough can finish initialising after Start: switch grey -> transparent once it is up.
-            if (IsPassthrough && centerEyeCamera && centerEyeCamera.clearFlags == CameraClearFlags.SolidColor)
+            if (IsPassthrough && centerEyeCamera && (centerEyeCamera.clearFlags == CameraClearFlags.Skybox) != UseSpace) ApplyMrBackground();
+            else if (IsPassthrough && centerEyeCamera && centerEyeCamera.clearFlags == CameraClearFlags.SolidColor)
             {
                 var want = PassthroughRunning ? Transparent : desktopBackground;
                 if (centerEyeCamera.backgroundColor != want) centerEyeCamera.backgroundColor = want;
@@ -102,6 +105,17 @@ namespace Eosat.Meta
         /// <summary>Passthrough really running (false over Link without passthrough enabled -> would be pure black).</summary>
         static bool PassthroughRunning => PassthroughAvailableStatic && OVRManager.IsInsightPassthroughInitialized();
         static bool PassthroughAvailableStatic => UnityEngine.XR.XRSettings.isDeviceActive;
+
+        bool UseSpace => noPassthroughSkybox && !PassthroughRunning;
+
+        void ApplyMrBackground()
+        {
+            if (UseSpace) { centerEyeCamera.clearFlags = CameraClearFlags.Skybox; RenderSettings.skybox = noPassthroughSkybox; return; }
+            // Alpha 0 everywhere nothing virtual is drawn -> the Underlay passthrough shows through.
+            centerEyeCamera.clearFlags = CameraClearFlags.SolidColor;
+            centerEyeCamera.backgroundColor = PassthroughRunning ? Transparent : desktopBackground;
+            RenderSettings.skybox = null;
+        }
 
         /// <summary>Flip MR <-> VR. Public so a UI button or gesture can call it too.</summary>
         public void Toggle() => Apply(!IsPassthrough);
@@ -131,10 +145,7 @@ namespace Eosat.Meta
             {
                 if (passthrough)
                 {
-                    // Alpha 0 everywhere nothing virtual is drawn -> the Underlay passthrough shows through.
-                    centerEyeCamera.clearFlags = CameraClearFlags.SolidColor;
-                    // No camera feed (desktop, or Link with passthrough off): neutral grey instead of pure black.
-                    centerEyeCamera.backgroundColor = PassthroughRunning ? Transparent : desktopBackground;
+                    ApplyMrBackground();
                 }
                 else
                 {
@@ -142,8 +153,8 @@ namespace Eosat.Meta
                 }
             }
 
-            // Only set the skybox in VR; in MR it must be null or it would paint over the passthrough.
-            RenderSettings.skybox = passthrough ? null : vrSkybox;
+            // MR: no skybox over the passthrough (star field only when there is no camera feed). VR: the VR skybox.
+            if (!passthrough) RenderSettings.skybox = vrSkybox;
 
             for (int i = 0; i < vrOnlyObjects.Length; i++)
                 if (vrOnlyObjects[i]) vrOnlyObjects[i].SetActive(!passthrough);

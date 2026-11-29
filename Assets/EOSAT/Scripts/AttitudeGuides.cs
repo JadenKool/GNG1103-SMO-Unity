@@ -6,8 +6,8 @@ namespace Eosat
     /// Extra guides around the spacecraft so an operator can read how it is moving and turning,
     /// not just where its body X/Y/Z axes point:
     ///  - DIRECTION OF TRAVEL: velocity relative to the rotating Earth (orange arrow + km/s).
-    ///  - QUATERNION: the telemetry attitude quaternion q (body -> ECI) as text, and drawn as what it means:
-    ///    "rotate theta degrees about this axis" (magenta axis arrow + arc of theta).
+    ///  - QUATERNION (off by default, showQuaternionGuide): q as text + axis/angle arc. Roll is shown on the +X axis
+    ///    instead (RollAxisDisplay); the raw quaternion stays in Replay Mode.
     ///  - SPIN: while the attitude is changing, the instantaneous spin axis and rate (cyan arrow + curved arrow, deg/s).
     /// All lengths are in scene units around the (enlarged) spacecraft model, like the body axes.
     /// </summary>
@@ -19,7 +19,8 @@ namespace Eosat
         public Font font;
 
         [Header("Sizes (scene units)")]
-        public float travelLength = 0.55f;
+        [Tooltip("Keep below the 0.494-unit VR altitude so the arrow never enters the Earth.")]
+        public float travelLength = 0.36f;
         public float quatAxisLength = 0.45f;
         public float arcRadius = 0.22f;
         public float lineWidth = 0.006f;
@@ -29,6 +30,8 @@ namespace Eosat
         [Tooltip("Show the spin arrow only above this rate (deg/s of simulator time).")]
         public float spinShowAbove = 0.05f;
         public bool showGroundRelativeVelocity = true;
+        [Tooltip("3D quaternion axis / arc / text. Off by default (client feedback): raw quaternion only in Replay Mode.")]
+        public bool showQuaternionGuide = false;
 
         public Vector3 TravelDirUnity { get; private set; }
         public float SpeedKmS { get; private set; }
@@ -114,7 +117,7 @@ namespace Eosat
             if (!spacecraft || !spacecraft.HasData) { SetVisible(false); return; }
             SetVisible(true);
             // The "hide quaternion axes" toggle also hides the quaternion axis / angle arc / text.
-            quatAxisLine.enabled = quatArc.enabled = quatLabel.GetComponent<Renderer>().enabled = AxesToggle.Visible;
+            quatAxisLine.enabled = quatArc.enabled = quatLabel.GetComponent<Renderer>().enabled = showQuaternionGuide && AxesToggle.Visible;
             Vector3 p = transform.position;
             double t = spacecraft.DisplayUnix;
             var cam = Camera.main;
@@ -122,7 +125,21 @@ namespace Eosat
             Vector3 posKm = transform.localPosition / spacecraft.unitsPerKm;    // Unity axes, km
 
             // ---- Direction of travel (relative to Earth) ----
-            if (!double.IsNaN(prevT) && t - prevT > 0.2)
+            var live = spacecraft.Latest;
+            if (live != null && live.hasVelEci)
+            {
+                // Straight from telemetry (orbit.vel_eci_km_s): no finite differences, so no spikes on re-join.
+                Vector3 v = EciMath.EciToUnity(live.velEciKmS);
+                if (showGroundRelativeVelocity) v -= Vector3.Cross(-EarthRateRadS * Vector3.up, EciMath.EciToUnity(live.posEciKm));
+                if (transform.parent) v = transform.parent.TransformDirection(v);
+                if (v.sqrMagnitude > 1e-6f)
+                {
+                    TravelDirUnity = Vector3.Slerp(TravelDirUnity == Vector3.zero ? v.normalized : TravelDirUnity, v.normalized, 0.5f).normalized;
+                    SpeedKmS = v.magnitude;
+                }
+                prevPosKm = posKm; prevT = t;
+            }
+            else if (!double.IsNaN(prevT) && t - prevT > 0.2)
             {
                 Vector3 v = (posKm - prevPosKm) / (float)(t - prevT);          // inertial, km/s
                 if (showGroundRelativeVelocity)
@@ -163,6 +180,14 @@ namespace Eosat
             }
             else if (double.IsNaN(prevRotT) || t < prevRotT) { prevRot = rot; prevRotT = t; }
 
+            if (live != null && live.hasRateBody)
+            {
+                // Straight from telemetry (attitude.rate_body_deg_s, body axes) -> world axis through the model's rotation.
+                Vector3 w = live.rateBodyDegS;
+                SpinDegPerSec = w.magnitude;
+                if (SpinDegPerSec > 1e-4f) spinAxisUnity = (rot * EciMath.BodyRateAxisToUnityLocal(w)).normalized;
+            }
+
             bool spinning = SpinDegPerSec > spinShowAbove;
             spinAxisLine.enabled = spinArc.enabled = spinLabel.GetComponent<Renderer>().enabled = spinning;
             if (spinning)
@@ -176,13 +201,13 @@ namespace Eosat
             // Text at 5 Hz (no per-frame mesh rebuilds).
             if (Time.unscaledTime < nextText) return;
             nextText = Time.unscaledTime + 0.2f;
-            travelLabel.text = $"<b>Direction of travel</b>\n{SpeedKmS:0.00} km/s {(showGroundRelativeVelocity ? "rel. Earth" : "inertial")}";
+            travelLabel.text = LocalizationManager.Tr($"<b>Direction of travel</b>\n{SpeedKmS:0.00} km/s {(showGroundRelativeVelocity ? "rel. Earth" : "inertial")}");
             var s = spacecraft.Latest;
             Vector3 eciAxis = EciMath.UnityToEci(axis);
-            quatLabel.text = s == null ? "" :
+            if (showQuaternionGuide) quatLabel.text = s == null ? "" :
                 $"<b>Attitude quaternion</b> (body→ECI)\nq = [{s.qx:+0.000;-0.000}, {s.qy:+0.000;-0.000}, {s.qz:+0.000;-0.000}, {s.qw:+0.000;-0.000}]  (x, y, z, w)\n" +
                 $"= turn <b>{ang:0.0}°</b> about axis ({eciAxis.x:+0.00;-0.00}, {eciAxis.y:+0.00;-0.00}, {eciAxis.z:+0.00;-0.00}) ECI";
-            spinLabel.text = $"<b>Spinning</b> {SpinDegPerSec:0.00}°/s";
+            spinLabel.text = LocalizationManager.Tr($"<b>Spinning</b> {SpinDegPerSec:0.00}°/s");
         }
 
         static void DrawArc(LineRenderer lr, Vector3 centre, Vector3 axis, float degrees, float radius)

@@ -32,17 +32,19 @@ namespace Eosat.MR
 
         void Update()
         {
-            // Catch system: < 1 Hz, > 60 % dropouts in 20 s, or > 7 s without data -> dim for comfort.
-            bool lost = hub && hub.Degraded;
-            // LOST (> 60 s) dims a little harder than DELAYED / GHOST.
-            float target = !lost ? 0f : hub.State == DataState.Lost ? Mathf.Min(1f, dimAlpha + 0.1f) : dimAlpha;
+            // Same rule as every other panel: dim from PREDICTED (5 s without data) or when the catch system trips
+            // (< 1 Hz / > 60 % dropouts). Never while replaying or on healthy data.
+            var st = hub ? hub.Display : DisplayState.Waiting;
+            bool lost = hub && !hub.ReplayMode && (hub.Degraded || st == DisplayState.Predicted || st == DisplayState.SignalLost);
+            float target = !lost ? 0f : st == DisplayState.SignalLost ? Mathf.Min(1f, dimAlpha + 0.1f) : dimAlpha;
             group.alpha = Mathf.MoveTowards(group.alpha, target, Time.unscaledDeltaTime / Mathf.Max(0.01f, fadeSeconds));
             if (!lost || !message || Time.unscaledTime < nextText) return;
             nextText = Time.unscaledTime + 0.25f;
 
-            var st = hub.State;
-            message.text = LocalizationManager.Tr("<size=54><color=#FFB000><b>PREDICTION MODE</b></color></size>\n" +
-                           $"<color={StateColor(st)}><b>{st.ToString().ToUpperInvariant()}</b></color>   {hub.DegradedReason}  ({hub.SourceLabel})\n" +
+            string title = st == DisplayState.SignalLost ? "<color=#E11D48><b>SIGNAL LOST</b></color>" : "<color=#FFB000><b>PREDICTION MODE</b></color>";
+            message.text = LocalizationManager.Tr($"<size=54>{title}</size>\n" +
+                           $"<color={hub.DisplayColorHex}><b>{hub.DisplayLabel}</b></color>   {hub.DegradedReason}\n" +
+                           $"Last data: {hub.LastDataUtc}  {TelemetryHub.FormatMet(hub.LastSampleMet)}   Source: {hub.ActiveSourceLabel}  {hub.ActiveEndpointDetail}\n" +
                            "Showing <b>predicted</b> position from the last known orbit and spin\n" +
                            "<size=24>Smooth 3 s re-join when data returns - reconnects automatically</size>");
         }

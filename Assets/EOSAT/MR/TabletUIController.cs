@@ -100,7 +100,7 @@ namespace Eosat.MR
             {
                 if (arVrToggle) arVrToggle.SetIsOnWithoutNotify(switcher.IsMR);
                 SetLabel(arVrStatus, switcher.IsMR
-                    ? (switcher.PassthroughRunning ? "MR TABLETOP  |  sticks zoom, A / X recentre" : "MR TABLETOP  |  no passthrough (grey)")
+                    ? (switcher.PassthroughRunning ? "MR TABLETOP  |  grab the globe to spin it" : "MR TABLETOP  |  no passthrough (space backdrop)")
                     : "VR ORBIT  |  L stick orbit, R stick zoom");
             }
             else if (metaPassthrough)
@@ -121,8 +121,8 @@ namespace Eosat.MR
             {
                 if (antennaToggle) antennaToggle.SetIsOnWithoutNotify(satellite.AntennaDeployed);
                 if (panelsToggle) panelsToggle.SetIsOnWithoutNotify(satellite.PanelsDeployed);
-                SetLabel(antennaStatus, satellite.AntennaStatus);
-                SetLabel(panelsStatus, satellite.PanelsStatus);
+                SetLabel(antennaStatus, "Antenna: " + satellite.AntennaStatus);
+                SetLabel(panelsStatus, "Panels: " + satellite.PanelsStatus);
             }
         }
 

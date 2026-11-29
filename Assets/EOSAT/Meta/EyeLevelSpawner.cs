@@ -34,8 +34,14 @@ namespace Eosat.Meta
 
         [Header("When")]
         [SerializeField] bool spawnOnStart = true;
+        [Tooltip("Placed on the same frame from the same head pose as this one (their own offsets), so they never drift apart. Give them Spawn On Start = off.")]
+        [SerializeField] EyeLevelSpawner[] syncFollowers = new EyeLevelSpawner[0];
         [Tooltip("Give up waiting for head tracking after this many seconds and place anyway.")]
         [SerializeField] float maxWaitForTracking = 5f;
+        [Tooltip("Head height must hold steady (< 5 cm per frame) this long before placing - not mid-way through putting the headset on.")]
+        [SerializeField] float stableSeconds = 0.4f;
+        [Tooltip("Placed height above the floor (TrackingSpace) is kept inside this range, so an origin jump can never put things overhead.")]
+        [SerializeField] Vector2 clampHeight = new Vector2(0.75f, 1.55f);
 
         [Header("Recenter input")]
         [Tooltip("Off = placed once at start only (e.g. the screen layout, so screens you moved are not reset).")]
@@ -78,10 +84,30 @@ namespace Eosat.Meta
             yield return null;                                   // XR finishes starting
             if (!HeadsetActive) yield break;                     // desktop preview: keep the pose saved in the scene
             float deadline = Time.unscaledTime + maxWaitForTracking;
-            while (!HeadTracked && Time.unscaledTime < deadline) yield return null;
+            // Wait for tracking AND a steady head height (OpenXR may still be switching Device -> Floor origin).
+            float steadySince = -1f, lastY = float.NaN;
+            while (Time.unscaledTime < deadline)
+            {
+                if (HeadTracked)
+                {
+                    float y = head.localPosition.y;
+                    if (float.IsNaN(lastY) || Mathf.Abs(y - lastY) >= 0.05f) steadySince = Time.unscaledTime;
+                    lastY = y;
+                    if (steadySince >= 0f && Time.unscaledTime - steadySince >= stableSeconds) break;
+                }
+                yield return null;
+            }
             yield return null;                                   // one more frame so the pose is this frame's
             Place();
+            // Started while the headset was off the face: settle once more when it is put on.
+            waitingForMount = !OVRPlugin.userPresent;
         }
+
+        bool waitingForMount;
+        void OnHmdMounted() { if (waitingForMount && isActiveAndEnabled) { waitingForMount = false; StartCoroutine(SettleAfterMount()); } }
+        IEnumerator SettleAfterMount() { yield return new WaitForSecondsRealtime(stableSeconds + 0.3f); Place(); }
+        void Start() { OVRManager.HMDMounted += OnHmdMounted; }
+        void OnDestroy() { OVRManager.HMDMounted -= OnHmdMounted; }
 
         void Update()
         {
@@ -89,7 +115,7 @@ namespace Eosat.Meta
             // A / X click UI buttons while a ray hovers a panel (UiHoverNav), so no recenter then.
             bool pressed = !UiHoverNav.Hovering && (OVRInput.GetDown(recenterButton, controllers) || OVRInput.GetDown(alternateButton, controllers));
             var kb = Keyboard.current;
-            if (kb != null && kb[desktopKey].wasPressedThisFrame) pressed = true;
+            if (kb != null && !UiHoverNav.IsTextInputFocused() && kb[desktopKey].wasPressedThisFrame) pressed = true;
             if (pressed) Place();
         }
 
@@ -104,11 +130,26 @@ namespace Eosat.Meta
             Vector3 up = space ? space.up : Vector3.up;
             Vector3 fwd = Vector3.ProjectOnPlane(head.forward, up);
             fwd = fwd.sqrMagnitude > 1e-4f ? fwd.normalized : (space ? space.forward : Vector3.forward);   // looking straight up/down
+            PlaceFrom(head.position, fwd, up);
+            foreach (var f in syncFollowers) if (f && f != this) f.PlaceFrom(head.position, fwd, up);
+        }
+
+        /// <summary>Place from a given head position / horizontal gaze / up (the leader's pose), with this spawner's offsets.</summary>
+        public void PlaceFrom(Vector3 headPos, Vector3 fwd, Vector3 up)
+        {
+            if (!target) target = transform;
+            Transform space = head ? head.parent : null;                     // TrackingSpace
             Vector3 right = Vector3.Cross(up, fwd);
 
-            Vector3 pos = head.position + fwd * forwardDistance + right * rightOffset;
+            Vector3 pos = headPos + fwd * forwardDistance + right * rightOffset;
             if (placeOnFloor && space) pos -= up * Vector3.Dot(pos - space.position, up);   // drop to the floor plane
             pos += up * heightOffset;
+            if (!placeOnFloor && space)
+            {
+                // Keep the height in a sane band above the floor (TrackingSpace origin): never in the ceiling.
+                float h = Vector3.Dot(pos - space.position, up);
+                pos += up * (Mathf.Clamp(h, clampHeight.x, clampHeight.y) - h);
+            }
             Quaternion rot = alignToGaze ? Quaternion.LookRotation(fwd, up) : target.rotation;
 
             var rb = target.GetComponent<Rigidbody>();
@@ -117,7 +158,7 @@ namespace Eosat.Meta
 
             IsPlaced = true;
             LastPlacedPosition = pos;
-            Debug.Log($"[EyeLevelSpawner] {target.name} placed at {pos:F2} (eye height {(space ? Vector3.Dot(head.position - space.position, up) : head.position.y):F2} m)");
+            Debug.Log($"[EyeLevelSpawner] {target.name} placed at {pos:F2} (eye height {(space ? Vector3.Dot(headPos - space.position, up) : headPos.y):F2} m)");
             onPlaced?.Invoke();
         }
     }

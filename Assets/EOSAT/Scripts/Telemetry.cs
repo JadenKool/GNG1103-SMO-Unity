@@ -30,6 +30,8 @@ namespace Eosat
         public bool hasAntennaFraction; public float antennaFraction;   // antenna deployment 0-1, only when the feed sends it
         public bool hasEarthDirBody; public Vector3 earthDirBody;   // simulator's Earth direction in body axes (used by the self-test)
         public bool hasMet; public double metSeconds;                // mission elapsed time ("met_s")
+        public bool hasVelEci; public Vector3 velEciKmS;             // orbit.vel_eci_km_s (ECI, km/s)
+        public bool hasRateBody; public Vector3 rateBodyDegS;        // attitude.rate_body_deg_s (body axes, deg/s; x = roll rate)
         // Panel A = +Y wing (wing_py), Panel B = -Y wing (wing_my). A continuous panel ROTATION angle in the feed is
         // deliberately never parsed: only the deployment fraction (0-1 = 0-90 deg) drives the hinge (client feedback).
     }
@@ -168,8 +170,8 @@ namespace Eosat
     // Other message types ("hello", future ones) are ignored, not counted as errors. Unknown fields are ignored.
 
     [Serializable] public class SmoEnvelope { public string type; public string schema; }
-    [Serializable] public class SmoOrbit { public float[] pos_eci_km; public float alt_km; }
-    [Serializable] public class SmoAttitude { public float[] q_body_to_eci; public string aocs_mode; public string pointing; }
+    [Serializable] public class SmoOrbit { public float[] pos_eci_km; public float[] vel_eci_km_s; public float alt_km; }
+    [Serializable] public class SmoAttitude { public float[] q_body_to_eci; public float[] rate_body_deg_s; public string aocs_mode; public string pointing; }
     [Serializable] public class SmoSun { public bool in_eclipse; }
     [Serializable] public class SmoEarth { public float radius_km; public float[] dir_body; }
     [Serializable] public class SmoWing { public string state; public float fraction; }
@@ -247,6 +249,8 @@ namespace Eosat
             }
 
             if (j.met_s >= 0) { sample.hasMet = true; sample.metSeconds = j.met_s; }
+            if (TryVec(j.orbit.vel_eci_km_s, out var vel) && vel.sqrMagnitude > 0f) { sample.hasVelEci = true; sample.velEciKmS = vel; }
+            if (TryVec(j.attitude.rate_body_deg_s, out var rate)) { sample.hasRateBody = true; sample.rateBodyDegS = rate; }
 
             if (j.deploy != null)
             {
@@ -283,6 +287,14 @@ namespace Eosat
                 sample.inContact = j.mission.in_contact; sample.groundStation = j.mission.ground_station ?? "";
             }
             return true;
+        }
+
+        static bool TryVec(float[] a, out Vector3 v)
+        {
+            v = Vector3.zero;
+            if (a == null || a.Length < 3) return false;
+            v = new Vector3(a[0], a[1], a[2]);
+            return !(float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) || float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z));
         }
 
         static float WingFraction(SmoWing w)

@@ -59,6 +59,7 @@ namespace Eosat
         TelemetrySample latest;
         Vector3 startPos, endPos, dispPos;
         Quaternion startRot, endRot, dispRot = Quaternion.identity;
+        Quaternion physRot = Quaternion.identity;       // true interpolated / predicted attitude (dispRot only chases it)
         double startT, endT;
         float segStart, segDur = 1f, lastSampleReal, avgInterval = 1f;
         Vector3 posAxis = Vector3.up, rotAxis = Vector3.up;
@@ -92,7 +93,7 @@ namespace Eosat
                 resnap = false;
                 HasData = true;
                 startPos = endPos = dispPos = p;
-                startRot = endRot = dispRot = q;
+                startRot = endRot = dispRot = physRot = q;
                 startT = endT = t;
                 DisplayUnix = t;
                 segStart = now; segDur = 1f; lastSampleReal = now;
@@ -103,11 +104,15 @@ namespace Eosat
             }
 
             bool afterGap = now - lastSampleReal > stallTimeoutSec;     // data came back after a loss
-            float interval = Mathf.Clamp(now - lastSampleReal, 0.05f, 10f);
-            ComputeRates(endPos, p, endRot, q, endT, t, interval);
-            if (interval < 3f) avgInterval = Mathf.Lerp(avgInterval, interval, 0.3f);
+            float interval = now - lastSampleReal;                      // wall clock; ~0 when a replay bursts several packets in one frame
+            // Same attitude, opposite quaternion sign: stay in one hemisphere or Slerp would take the long way round.
+            if (Quaternion.Dot(endRot, q) < 0f) q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            ComputeRates(endPos, p, endRot, q, endT, t, interval, s);
+            if (interval >= 0.05f && interval < 3f) avgInterval = Mathf.Lerp(avgInterval, interval, 0.3f);
 
-            startPos = dispPos; startRot = dispRot; startT = DisplayUnix;
+            // Glide from the TRUE pose (never from the comfort-limited dispRot: feeding a lagging pose back in reversed the spin).
+            if (Quaternion.Dot(physRot, q) < 0f) physRot = new Quaternion(-physRot.x, -physRot.y, -physRot.z, -physRot.w);
+            startPos = dispPos; startRot = physRot; startT = DisplayUnix;
             endPos = p; endRot = q; endT = t;
             segStart = now;
             segDur = Mathf.Clamp(avgInterval, 0.2f, 2f);
@@ -118,20 +123,47 @@ namespace Eosat
             lastSampleReal = now;
         }
 
-        void ComputeRates(Vector3 a, Vector3 b, Quaternion qa, Quaternion qb, double ta, double tb, float interval)
+        void ComputeRates(Vector3 a, Vector3 b, Quaternion qa, Quaternion qb, double ta, double tb, float interval, TelemetrySample s)
         {
-            Quaternion.FromToRotation(a, b).ToAngleAxis(out float ang, out Vector3 ax);
-            Normalize(ref ang, ref ax);
-            posAxis = ax; posRateDeg = ang / interval;
+            double dtSim = tb - ta;
+            // Simulator seconds per real second. Burst frames (interval ~0) and long gaps say nothing about the speed: keep the old value.
+            if (dtSim > 1e-3 && interval >= 0.1f && interval < 10f) timeRate = Mathf.Lerp(timeRate, (float)(dtSim / interval), 0.5f);
 
-            (qb * Quaternion.Inverse(qa)).ToAngleAxis(out float rang, out Vector3 rax);
-            Normalize(ref rang, ref rax);
-            rotAxis = rax; rotRateDeg = rang / interval;
+            // ---- Orbit: straight from the velocity vector when the feed sends it ----
+            if (s.hasVelEci)
+            {
+                Vector3 posU = EciMath.EciToUnity(s.posEciKm), velU = EciMath.EciToUnity(s.velEciKmS);
+                Vector3 axis = Vector3.Cross(posU, velU);
+                if (axis.sqrMagnitude > 1e-6f)
+                {
+                    posAxis = axis.normalized;
+                    float rateSim = velU.magnitude / Mathf.Max(1f, posU.magnitude) * Mathf.Rad2Deg;   // deg per sim second
+                    posRateDeg = rateSim * timeRate;
+                }
+            }
+            else if (dtSim > 1e-3)
+            {
+                Quaternion.FromToRotation(a, b).ToAngleAxis(out float ang, out Vector3 ax);
+                Normalize(ref ang, ref ax);
+                posAxis = ax; posRateDeg = (float)(ang / dtSim) * timeRate;
+            }
+
+            // ---- Spin: body rates from the feed, else the change between the two quaternions over SIM time ----
+            if (s.hasRateBody)
+            {
+                Vector3 w = s.rateBodyDegS;
+                PhysicalSpinDegPerSec = w.magnitude;
+                if (PhysicalSpinDegPerSec > 1e-5f) rotAxis = qb * EciMath.BodyRateAxisToUnityLocal(w).normalized;   // parent-space axis
+            }
+            else if (dtSim > 1e-3)
+            {
+                (qb * Quaternion.Inverse(qa)).ToAngleAxis(out float rang, out Vector3 rax);
+                Normalize(ref rang, ref rax);
+                rotAxis = rax;
+                PhysicalSpinDegPerSec = (float)(rang / dtSim);
+            }
+            rotRateDeg = PhysicalSpinDegPerSec * timeRate;
             VisualSpinDegPerSec = rotRateDeg;
-
-            double dt = tb - ta;
-            PhysicalSpinDegPerSec = dt > 1e-3 ? (float)(rang / dt) : rotRateDeg;
-            timeRate = dt > 0 ? (float)(dt / interval) : 1f;
         }
 
         static void Normalize(ref float angle, ref Vector3 axis)
@@ -165,7 +197,12 @@ namespace Eosat
             }
 
             dispPos = p;
-            dispRot = limitVisualSpin ? Quaternion.RotateTowards(dispRot, r, maxVisualSpinDegPerSec * Time.deltaTime) : r;
+            physRot = r;
+            // Comfort limit only for a real fast tumble (> spinWarningDegPerSec of SIM time); a sped-up replay follows exactly.
+            // If the limited view falls far behind, catch up at once instead of letting the shortest arc flip direction.
+            bool limit = limitVisualSpin && PhysicalSpinDegPerSec > spinWarningDegPerSec;
+            if (!limit || Quaternion.Angle(dispRot, r) > 120f) dispRot = r;
+            else dispRot = Quaternion.RotateTowards(dispRot, r, maxVisualSpinDegPerSec * Time.deltaTime);
             DisplayUnix = t;
             Apply();
         }

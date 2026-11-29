@@ -61,14 +61,34 @@ namespace Eosat.MR
         {
             if (!hub || !hostField) return;
             bool ok = hub.SetCustomHost(hostField.text);
-            if (hostStatus) hostStatus.text = LocalizationManager.Tr(ok
+            hostStatusEnglish = ok
                 ? $"<color={connectedColor}>Address set: {hub.host}</color>  (WS {hub.webSocketUri}, power {TelemetryHub.PowerPort}, commands {TelemetryHub.CommandPort}). Now press TCP or WS."
-                : "<color=#FF6A6A>" + hub.LastHostError + "</color>");
+                : "<color=#FF6A6A>" + hub.LastHostError + "</color>";
+            if (hostStatus) hostStatus.text = LocalizationManager.Tr(hostStatusEnglish);
+            nextRefresh = 0f;
+        }
+
+        string hostStatusEnglish;
+        string[] dropdownEnglish;
+
+        /// <summary>Dropdown options and the address status follow the EN / FR switch.</summary>
+        void Relabel()
+        {
+            if (sourceDropdown)
+            {
+                if (dropdownEnglish == null) dropdownEnglish = sourceDropdown.options.ConvertAll(o => o.text).ToArray();
+                for (int i = 0; i < sourceDropdown.options.Count && i < dropdownEnglish.Length; i++)
+                    sourceDropdown.options[i].text = LocalizationManager.Tr(dropdownEnglish[i]);
+                sourceDropdown.RefreshShownValue();
+            }
+            if (hostStatus && !string.IsNullOrEmpty(hostStatusEnglish)) hostStatus.text = LocalizationManager.Tr(hostStatusEnglish);
             nextRefresh = 0f;
         }
 
         void OnEnable()
         {
+            LocalizationManager.LanguageChanged += Relabel;
+            Relabel();
             if (simulatedButton) simulatedButton.onClick.AddListener(SelectSimulated);
             if (tcpButton) tcpButton.onClick.AddListener(SelectTcp);
             if (webSocketButton) webSocketButton.onClick.AddListener(SelectWebSocket);
@@ -79,6 +99,7 @@ namespace Eosat.MR
 
         void OnDisable()
         {
+            LocalizationManager.LanguageChanged -= Relabel;
             if (simulatedButton) simulatedButton.onClick.RemoveListener(SelectSimulated);
             if (tcpButton) tcpButton.onClick.RemoveListener(SelectTcp);
             if (webSocketButton) webSocketButton.onClick.RemoveListener(SelectWebSocket);
@@ -110,10 +131,12 @@ namespace Eosat.MR
         {
             if (!hub) { SetText(statusText, ref lastStatus, "No TelemetryHub"); return; }
 
-            bool connected = hub.ReceivingData || hub.LinkConnected;
-            string status = hub.SourceLabel + "  " + (connected
-                ? $"<color={connectedColor}><b>CONNECTED</b></color>"
-                : hub.IsNetworkSource ? "<color=#FFB000><b>CONNECTING...</b></color>" : "<color=#FFB000><b>WAITING</b></color>");
+            // Honest link state: data flowing / socket open but silent / not connected.
+            string link;
+            if (hub.ReceivingData) link = hub.IsNetworkSource ? $"<color={connectedColor}><b>CONNECTED (RECEIVING)</b></color>" : "<color=#38BDF8><b>SIM REPLAY</b></color>";
+            else if (hub.LinkConnected) link = "<color=#EA8A0C><b>SOCKET OPEN (NO DATA)</b></color>";
+            else link = hub.IsNetworkSource ? "<color=#E11D48><b>DISCONNECTED</b></color>" : "<color=#FFB000><b>WAITING</b></color>";
+            string status = hub.SourceLabel + "  " + link;
             SetText(statusText, ref lastStatus, status);
 
             string detail;

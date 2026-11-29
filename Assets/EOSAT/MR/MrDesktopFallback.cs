@@ -136,19 +136,8 @@ namespace Eosat.MR
                 t.position += (right * m.x + Vector3.up * m.y + fwd * m.z) * speed * dt;
             }
 
-            if (tablet)
-            {
-                if (kb.digit1Key.wasPressedThisFrame) Flip(tablet.dataToggle);
-                if (kb.digit2Key.wasPressedThisFrame) Flip(tablet.arVrToggle);
-                if (kb.digit3Key.wasPressedThisFrame) Flip(tablet.antennaToggle);
-                if (kb.digit4Key.wasPressedThisFrame) Flip(tablet.panelsToggle);
-            }
-            if (connection)
-            {
-                if (kb.digit5Key.wasPressedThisFrame) connection.SelectSimulated();
-                if (kb.digit6Key.wasPressedThisFrame) connection.SelectTcp();
-                if (kb.digit7Key.wasPressedThisFrame) connection.SelectWebSocket();
-            }
+            // No number-key shortcuts: typing an IP (127.0.0.1) used to flip MR / VR on "2". V (EnvironmentSwitcher) is the only
+            // desktop MR / VR switch; the tablet / screens are mouse-clickable.
             if (kb.rKey.wasPressedThisFrame && placer) { placer.Replace(); framed = false; }
         }
 

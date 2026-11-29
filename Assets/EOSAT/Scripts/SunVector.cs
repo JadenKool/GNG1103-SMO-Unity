@@ -8,7 +8,8 @@ namespace Eosat
     public class SunVector : MonoBehaviour
     {
         public EarthController earth;
-        public float length = 0.5f;
+        [Tooltip("Keep below the 0.494-unit VR altitude so the line never enters the Earth.")]
+        public float length = 0.36f;
         [Tooltip("Optional: line from the spacecraft toward the Earth's centre (nadir), same length.")]
         public LineRenderer earthLine;
         LineRenderer line;

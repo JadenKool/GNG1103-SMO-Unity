@@ -71,7 +71,183 @@ namespace Eosat.EditorTools
             Check(Mathf.Abs(Mathf.Abs(spin) - 90f) < 0.01f, "polar spin angle ignores the vertical part (" + spin + ")");
             Check(Eosat.Meta.RotateInPlaceTransformer.SpinAngle(Vector3.up, Vector3.forward, Vector3.up) == 0f, "grab at the pole does not spin");
 
+            // Nov 29 fix pass: velocity / body rates parsed; LVLH roll is 0 for nominal nadir pointing and follows a body roll.
+            const string vr = "{\"type\":\"state\",\"orbit\":{\"pos_eci_km\":[6871,0,0],\"vel_eci_km_s\":[0,7.6,0]},\"attitude\":{\"q_body_to_eci\":[0,0,0,1],\"rate_body_deg_s\":[0.2,0,0]}}";
+            Check(TelemetryParser.TryParse(vr, true, out var vs, out _) && vs.hasVelEci && Mathf.Approximately(vs.velEciKmS.y, 7.6f)
+                  && vs.hasRateBody && Mathf.Approximately(vs.rateBodyDegS.x, 0.2f), "vel_eci_km_s and rate_body_deg_s parsed");
+            Vector3 pos = new Vector3(6871f, 0f, 0f), vel = new Vector3(0f, 7.6f, 0f);
+            var nominal = Quaternion.LookRotation(new Vector3(-1f, 0f, 0f), new Vector3(0f, 0f, -1f));   // body Z nadir, X along-track
+            var e0 = EciMath.LvlhEulerDeg(pos, vel, nominal.x, nominal.y, nominal.z, nominal.w);
+            Check(e0.magnitude < 0.01f, "LVLH roll / pitch / yaw = 0 for nominal nadir pointing (got " + e0 + ")");
+            var rolled = nominal * Quaternion.AngleAxis(10f, Vector3.right);
+            var e1 = EciMath.LvlhEulerDeg(pos, vel, rolled.x, rolled.y, rolled.z, rolled.w);
+            Check(Mathf.Abs(Mathf.Abs(e1.x) - 10f) < 0.05f && Mathf.Abs(e1.y) < 0.05f && Mathf.Abs(e1.z) < 0.05f, "10 deg body roll reads as roll only (got " + e1 + ")");
+            Check(TelemetryHub.PredictedAfterSeconds == 5f && TelemetryHub.SignalLostAfterSeconds == 60f && TelemetryHub.DelayedAfterSeconds == 2f,
+                  "freshness thresholds 2 / 5 / 60 s");
+
+            // Pass 2: v3 CAD geometry, replay PLAY / speed label, NADIR vs PANEL views.
+            foreach (var f in EosatV3CadImporter.CheckGeometry()) Check(false, "v3 CAD: " + f);
+            Check(Eosat.MR.ReplayController.ShouldRewind(false, 10f, 10f) && !Eosat.MR.ReplayController.ShouldRewind(true, 10f, 10f)
+                  && !Eosat.MR.ReplayController.ShouldRewind(false, 5f, 10f), "PLAY at the end of the log rewinds, elsewhere it does not");
+            Check(Eosat.MR.ReplayController.SpeedText(5f) == "SPEED  x5", "speed label text");
+            float viewDot = Vector3.Dot(Eosat.Meta.OrbitalViewerLocomotion.BodyViewForward(Eosat.Meta.OrbitalViewerLocomotion.ViewMode.BodyNadir),
+                                        Eosat.Meta.OrbitalViewerLocomotion.BodyViewForward(Eosat.Meta.OrbitalViewerLocomotion.ViewMode.BodySolar));
+            Check(viewDot < 0.6f, "NADIR and PANEL views differ (dot " + viewDot.ToString("0.00") + " < 0.6)");
+
             if (fails == 0) Debug.Log("[EOSAT self-test] all checks passed");
+        }
+
+        /// <summary>Open-scene invariants for the combined scene, plus any visible label French does not translate.</summary>
+        [MenuItem("EOSAT/Audit Scene & French Localization")]
+        public static void AuditMenu() => Debug.Log(Audit());
+
+        public static string Audit()
+        {
+            var sb = new StringBuilder("[EOSAT audit]\n");
+            int problems = 0;
+            void Check(bool ok, string what) { sb.Append(ok ? "  ok   " : "  FAIL ").Append(what).Append('\n'); if (!ok) problems++; }
+            T[] All<T>() where T : UnityEngine.Object => UnityEngine.Object.FindObjectsByType<T>(FindObjectsInactive.Include);
+
+            Check(All<Oculus.Interaction.SnapInteractable>().Length == 4, "4 layout slots (no overhead slot 5)");
+            Check(All<Oculus.Interaction.DistanceGrabInteractable>().Length == 0
+                  && All<Oculus.Interaction.HandGrab.DistanceHandGrabInteractable>().Length == 0, "no distance-grab magnets");
+            var rc = All<Eosat.MR.ReplayController>();
+            Check(rc.Length == 1 && rc[0].views.Length == 2, "one replay controller, MR console + VR panel");
+            foreach (var hub in All<TelemetryHub>()) Check(hub.webSocketUri == "wss://ops.cgo.live/VR", "hub endpoint " + hub.webSocketUri);
+            foreach (var sc in All<SpacecraftController>()) Check(sc.maxPredictionSec >= 5400f, sc.name + " predicts a full orbit");
+            foreach (var a in All<DeployablesAnimator>()) Check(!a.singlePanel && a.panelHingeLeft && a.panelHingeRight, a.name + ": two v3 panels, both hinges");
+            foreach (var m in All<Transform>()) if (m.name == "Model" && m.parent && m.parent.name.StartsWith("EOSAT-1 model (on orbit"))
+                Check(Mathf.Approximately(m.localScale.x, 0.04f), "MR model scale 0.04");
+            Check(All<RollAxisDisplay>().Length >= 1, "roll / pitch / yaw on the MR body axes");
+            foreach (var sc in All<SpacecraftController>())
+            {
+                if (!sc.transform.root || sc.transform.root.name != "Environment_VR") continue;
+                Check(sc.GetComponentsInChildren<RollAxisDisplay>(true).Length == 0, "VR spacecraft: no RollAxisDisplay");
+                bool labels = false;
+                foreach (var tm in sc.GetComponentsInChildren<TextMesh>(true))
+                    if ((tm.name == "Label X" || tm.name == "Label Y" || tm.name == "Label Z") && tm.gameObject.activeSelf) labels = true;
+                Check(!labels, "VR spacecraft: X / Y / Z axis labels hidden");
+            }
+
+            // Globe: laser + near grab, below screens in ray priority.
+            var globe = GameObject.Find("Globe Pivot");
+            if (!globe) foreach (var t in All<Transform>()) if (t.name == "Globe Pivot") globe = t.gameObject;
+            var gRay = globe ? globe.GetComponentInChildren<Oculus.Interaction.RayInteractable>(true) : null;
+            Check(gRay && new SerializedObject(gRay).FindProperty("_tiebreakerScore").intValue == -10, "globe ray grab, tiebreaker -10");
+            Check(globe && (globe.GetComponentInChildren<Oculus.Interaction.GrabInteractable>(true) || globe.GetComponentInChildren<Oculus.Interaction.HandGrab.HandGrabInteractable>(true)),
+                  "globe near / hand grab");
+
+            // Replay: VR view right of the iPad, one ray + one poke canvas interaction, speed label wired.
+            if (rc.Length == 1)
+                foreach (var v in rc[0].views)
+                {
+                    Check(v.speedLabel, v.panel.name + ": speed label wired");
+                    if (!v.vrOnly) continue;
+                    Check(v.panel.transform.localPosition.x > 0f, "VR replay docked RIGHT of the iPad");
+                    Check(v.panel.GetComponentsInChildren<Oculus.Interaction.RayInteractable>(true).Length == 1
+                          && v.panel.GetComponentsInChildren<Oculus.Interaction.PokeInteractable>(true).Length == 1, "VR replay: exactly 1 ray + 1 poke interaction");
+                }
+
+            // Controller callouts on both hands, Grip hidden in VR, old guides gone.
+            var co = All<Eosat.Meta.ControllerButtonCallouts>();
+            Check(co.Length == 2 && Array.Exists(co, c => c.transform.parent.name == "LeftHandAnchor") && Array.Exists(co, c => c.transform.parent.name == "RightHandAnchor"),
+                  "button callouts on both hand anchors");
+            foreach (var c in co)
+            {
+                foreach (var d in c.callouts) if (d.id == "GRIP") Check(d.hideInVR, c.transform.parent.name + ": Grip hidden in VR");
+                Check(c.toggles.Length == 2, c.transform.parent.name + ": both Controls toggles linked");
+            }
+            Check(!Array.Exists(All<Transform>(), t => t.name.StartsWith("VR Controls Guide") || t.name.StartsWith("Controller Guide")), "old controls guides removed");
+
+            // No overlapping rows on the wrist iPad / MR Telemetry Data (canvas-local rects).
+            foreach (var canvasName in new[] { "Wrist iPad (VR, left wrist)", "Screen - Telemetry Data" })
+            {
+                var host = Array.Find(All<Transform>(), t => t.name == canvasName);
+                if (!host) { Check(false, canvasName + " found"); continue; }
+                var rects = new System.Collections.Generic.List<(string n, Rect r)>();
+                foreach (var rt in host.GetComponentsInChildren<RectTransform>(true))
+                    if (rt.name.StartsWith("Row ") || rt.name == "Button Camera Target")
+                        rects.Add((rt.name, new Rect((Vector2)rt.localPosition + rt.rect.position, rt.rect.size)));
+                for (int i = 0; i < rects.Count; i++)
+                    for (int j = i + 1; j < rects.Count; j++)
+                        if (rects[i].r.Overlaps(rects[j].r)) Check(false, canvasName + ": " + rects[i].n + " overlaps " + rects[j].n);
+                Check(host.GetComponentInChildren<UnityEngine.UI.RectMask2D>(true), canvasName + ": readout clipped (RectMask2D)");
+            }
+
+            // Layout: globe leads, screens follow; 4 slots on a 1.10 m arc at +-42 / +-86 deg, all in front, neighbours > 0.80 m apart.
+            var leader = globe ? globe.GetComponent<Eosat.Meta.EyeLevelSpawner>() : null;
+            Check(leader && new SerializedObject(leader).FindProperty("syncFollowers").arraySize == 2, "globe spawner syncs layout + platform");
+            var slots = All<Oculus.Interaction.SnapInteractable>();
+            Array.Sort(slots, (a, b) => a.transform.localPosition.x.CompareTo(b.transform.localPosition.x));
+            float[] want = { -86f, -42f, 42f, 86f };
+            for (int i = 0; i < slots.Length && i < 4; i++)
+            {
+                var p = slots[i].transform.localPosition;
+                float ang = Mathf.Atan2(p.x, p.z) * Mathf.Rad2Deg, rad = new Vector2(p.x, p.z).magnitude;
+                Check(Mathf.Abs(ang - want[i]) < 0.5f && Mathf.Abs(rad - 1.10f) < 0.01f && p.z > 0f, $"slot {i + 1} at {ang:0} deg, {rad:0.00} m");
+                if (i > 0) Check(Vector3.Distance(p, slots[i - 1].transform.localPosition) > 0.80f, $"slots {i} / {i + 1} more than 0.80 m apart");
+            }
+            // Inner screens clear the globe (centre 1.2 m ahead of the layout, radius 0.42 m) in plan view.
+            foreach (var s in All<Transform>())
+            {
+                if (!s.name.StartsWith("Screen - ") || !s.parent || s.parent.GetComponent<Eosat.Meta.EyeLevelSpawner>() == null) continue;
+                var crt = s.GetComponentInChildren<Canvas>(true).transform as RectTransform;
+                float hw = crt.rect.width * crt.localScale.x * 0.5f;
+                Vector2 c = new Vector2(s.localPosition.x, s.localPosition.z), r = new Vector2((s.localRotation * Vector3.right).x, (s.localRotation * Vector3.right).z).normalized;
+                Vector2 g = new Vector2(0f, 1.2f), a0 = c - r * hw, d = 2f * hw * r;
+                float u = Mathf.Clamp01(Vector2.Dot(g - a0, d) / d.sqrMagnitude);
+                float clear = Vector2.Distance(g, a0 + d * u) - 0.42f;
+                Check(clear > 0.01f, $"{s.name}: {clear:0.000} m clear of the globe");
+            }
+
+            // Callout labels all translate (button names A / B / X / Y are neutral).
+            {
+                bool fr0 = LocalizationManager.IsFrench;
+                LocalizationManager.SetFrench(true);
+                try
+                {
+                    foreach (var c in co)
+                        foreach (var d in c.callouts)
+                            foreach (var s in new[] { d.id, d.mrLabel, d.vrLabel })
+                                if (!string.IsNullOrEmpty(s) && s.Length > 1 && LocalizationManager.Tr(s) == s) Check(false, "callout text without French: " + s);
+                }
+                finally { LocalizationManager.SetFrench(fr0); }
+            }
+
+            // French: every LocalizedText label must change, apart from names, units and numbers.
+            var tag = new System.Text.RegularExpressions.Regex("<[^>]+>");
+            // Labels made only of names, units, numbers and protocol words are the same in French.
+            var neutralWords = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "EOSAT", "MET", "UTC", "GMST", "ECI", "LVLH", "AOCS", "ID", "OK", "X", "Y", "Z", "A", "B", "Hz", "km", "m", "s", "h", "ms",
+                "N", "S", "E", "W", "MR", "VR", "IP", "TCP", "WEBSOCKET", "OPS", "wss", "ops", "cgo", "live", "FRANÇAIS", "NADIR", "CONTACTS",
+                "INUVIK", "SVALBARD", "O'HIGGINS", "IQALUIT", "TROLL", "SIMULATION", "AOS", "LOS"
+            };
+            var word = new System.Text.RegularExpressions.Regex("[A-Za-zÀ-ÿ']+");
+            bool Neutral(string text)
+            {
+                foreach (System.Text.RegularExpressions.Match m in word.Matches(text)) if (!neutralWords.Contains(m.Value)) return false;
+                return true;
+            }
+            bool wasFrench = LocalizationManager.IsFrench;
+            LocalizationManager.SetFrench(true);
+            int missing = 0;
+            try
+            {
+                foreach (var lt in All<LocalizedText>())
+                {
+                    string en = !string.IsNullOrEmpty(lt.english) ? lt.english
+                              : lt.GetComponent<UnityEngine.UI.Text>() ? lt.GetComponent<UnityEngine.UI.Text>().text
+                              : lt.GetComponent<TextMesh>() ? lt.GetComponent<TextMesh>().text : "";
+                    string plain = tag.Replace(en ?? "", "").Trim();
+                    if (plain.Length == 0 || Neutral(plain)) continue;
+                    if (LocalizationManager.Tr(en) == en) { missing++; if (missing <= 40) sb.Append("  FR?  ").Append(lt.name).Append(": ").Append(plain.Replace("\n", " | ")).Append('\n'); }
+                }
+            }
+            finally { LocalizationManager.SetFrench(wasFrench); }
+            Check(missing == 0, missing + " label(s) without a French translation");
+            sb.Insert(0, problems == 0 ? "ALL OK " : problems + " PROBLEM(S) ");
+            return sb.ToString();
         }
 
         [MenuItem("EOSAT/Test Parser With Client Sample File")]

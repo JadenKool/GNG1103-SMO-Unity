@@ -20,7 +20,7 @@ namespace Eosat.EditorTools
         const float UnitsPerMeter = 0.6f;   // visual exaggeration: 37 cm spacecraft drawn ~220 km long
         const float LongestSideMeters = 0.37f;
         // Unity local axes: x = body X (10 cm), y = body Z (37 cm), z = body Y (23 cm)
-        static readonly Vector3 BoxMeters = new Vector3(0.10f, 0.37f, 0.23f);
+        static readonly Vector3 BoxMeters = new Vector3(0.10f, 0.366f, 0.226f);   // 6U bus (client ICD)
 
         static Font font;
 
@@ -100,16 +100,6 @@ namespace Eosat.EditorTools
             var slot = Child("ModelSlot", visuals);
             slot.localScale = Vector3.one * UnitsPerMeter;
             var placeholder = Child("Placeholder", slot);
-            Prim(PrimitiveType.Cube, "Body (10x23x37 cm)", placeholder, Vector3.zero, BoxMeters, mBody);
-            Prim(PrimitiveType.Cylinder, "Payload lens (nadir, +Z)", placeholder, new Vector3(0, 0.185f, 0), new Vector3(0.05f, 0.006f, 0.05f), mLens);
-
-            var hingeR = Child("Panel Hinge R", placeholder); hingeR.localPosition = new Vector3(0.053f, 0, 0.11f);
-            Prim(PrimitiveType.Cube, "Solar Panel R", hingeR, new Vector3(0.112f, 0, 0), new Vector3(0.22f, 0.34f, 0.004f), mPanel);
-            var hingeL = Child("Panel Hinge L", placeholder); hingeL.localPosition = new Vector3(-0.053f, 0, 0.11f);
-            Prim(PrimitiveType.Cube, "Solar Panel L", hingeL, new Vector3(-0.112f, 0, 0), new Vector3(0.22f, 0.34f, 0.004f), mPanel);
-            var hingeA = Child("Antenna Hinge", placeholder); hingeA.localPosition = new Vector3(0, -0.185f, 0.10f);
-            var rod = Prim(PrimitiveType.Cube, "Antenna", hingeA, new Vector3(0, -0.1f, 0), new Vector3(0.006f, 0.2f, 0.006f), mAntenna);
-
             var bodyAxes = Child("Body Axes", visuals);
             Axis(bodyAxes, "X", Vector3.right, 0.35f, 0.006f, mX, 0.009f, new Color(1f, 0.4f, 0.4f));
             Axis(bodyAxes, "Y", Vector3.forward, 0.35f, 0.006f, mY, 0.009f, new Color(0.45f, 1f, 0.5f));
@@ -128,11 +118,7 @@ namespace Eosat.EditorTools
             trail.shadowCastingMode = ShadowCastingMode.Off;
 
             var deploy = sc.AddComponent<Eosat.DeployablesAnimator>();
-            deploy.panelHingeLeft = hingeL; deploy.panelHingeRight = hingeR; deploy.antennaHinge = hingeA;
-            deploy.antennaRenderer = rod.GetComponent<Renderer>();
-            hingeR.localRotation = Quaternion.Euler(0, 90, 0);
-            hingeL.localRotation = Quaternion.Euler(0, -90, 0);
-            hingeA.localRotation = Quaternion.Euler(90, 0, 0);
+            EosatV3CadImporter.Apply(placeholder, deploy);   // v3 SolidWorks model: bus, two panels, antenna
 
             var telemetry = new GameObject("Telemetry");
             var hub = telemetry.AddComponent<Eosat.TelemetryHub>();

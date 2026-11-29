@@ -45,6 +45,10 @@ namespace Eosat.Meta
         [SerializeField] Material vrSkybox;
         [Tooltip("Shown in MR when there is no camera feed (desktop, or Link with passthrough off) instead of pure black.")]
         [SerializeField] Color noPassthroughBackground = new Color(0.30f, 0.30f, 0.32f, 1f);
+        [Tooltip("Star-field sky for MR when there is no camera feed (replaces the grey). Made by EOSAT > Space Background for MR Tabletop.")]
+        [SerializeField] Material mrSkybox;
+        [Tooltip("Also show the space sky in MR when passthrough IS running (hides the real room).")]
+        [SerializeField] bool mrSpaceEvenWithPassthrough;
 
         [Header("Input")]
         [Tooltip("B on the right controller.")]
@@ -108,16 +112,15 @@ namespace Eosat.Meta
         {
             if (!started) return;
 
-            // Passthrough may finish starting a moment later: grey -> transparent once it is up.
-            if (Current == Mode.MR && centerEyeCamera && !busy)
-            {
-                var want = PassthroughRunning ? Transparent : noPassthroughBackground;
-                if (centerEyeCamera.backgroundColor != want) centerEyeCamera.backgroundColor = want;
-            }
+            // Passthrough may finish starting a moment later: space / grey -> real room once it is up.
+            // Also re-asserts the star field if another script (e.g. the desktop preview) painted the camera grey.
+            if (Current == Mode.MR && centerEyeCamera && !busy &&
+                (MrSpace != mrSpaceApplied || (mrSpaceApplied && (centerEyeCamera.clearFlags != CameraClearFlags.Skybox || RenderSettings.skybox != mrSkybox))))
+                ApplyMrBackground();
 
             bool pressed = OVRInput.GetDown(switchButton, controllers) || OVRInput.GetDown(alternateButton, controllers);
             var kb = Keyboard.current;
-            if (kb != null && kb[desktopKey].wasPressedThisFrame) pressed = true;
+            if (kb != null && !UiHoverNav.IsTextInputFocused() && kb[desktopKey].wasPressedThisFrame) pressed = true;
             if (pressed) Switch();
         }
 
@@ -204,8 +207,7 @@ namespace Eosat.Meta
             {
                 if (mr)
                 {
-                    centerEyeCamera.clearFlags = CameraClearFlags.SolidColor;   // alpha 0 -> Underlay passthrough shows
-                    centerEyeCamera.backgroundColor = PassthroughRunning ? Transparent : noPassthroughBackground;
+                    ApplyMrBackground();
                 }
                 else
                 {
@@ -213,13 +215,35 @@ namespace Eosat.Meta
                     if (!vrSkybox) centerEyeCamera.backgroundColor = Color.black;
                 }
             }
-            RenderSettings.skybox = mr ? null : vrSkybox;   // a skybox in MR would paint over the passthrough
+            if (!mr) RenderSettings.skybox = vrSkybox;      // MR sets its own (null over passthrough, star field without it)
 
             Debug.Log("[EnvironmentSwitcher] " + (mr
-                ? "MR tabletop: passthrough " + (PassthroughRunning ? "on" : "not running (grey stand-in)") + ", sticks = zoom globe"
+                ? "MR tabletop: " + (MrSpace ? "space background" : PassthroughRunning ? "passthrough on" : "passthrough not running (grey stand-in)")
                 : "VR orbit: skybox, right stick = orbit, left stick = zoom"));
             onSwitched?.Invoke(mr);
             ModeChanged?.Invoke(mode);
+        }
+
+        bool MrSpace => mrSkybox && (mrSpaceEvenWithPassthrough || !PassthroughRunning);
+        bool mrSpaceApplied;
+
+        // MR background: real room (alpha 0 -> Underlay passthrough), or the star field when there is no camera feed.
+        void ApplyMrBackground()
+        {
+            mrSpaceApplied = MrSpace;
+            if (passthroughLayer) passthroughLayer.hidden = mrSpaceApplied && PassthroughRunning;
+            if (!centerEyeCamera) return;
+            if (mrSpaceApplied)
+            {
+                centerEyeCamera.clearFlags = CameraClearFlags.Skybox;
+                RenderSettings.skybox = mrSkybox;
+            }
+            else
+            {
+                centerEyeCamera.clearFlags = CameraClearFlags.SolidColor;
+                centerEyeCamera.backgroundColor = PassthroughRunning ? Transparent : noPassthroughBackground;
+                RenderSettings.skybox = null;               // a skybox would paint over the passthrough
+            }
         }
 
         // A small dark quad just in front of the eyes; drawn last, ignores depth.

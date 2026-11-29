@@ -18,6 +18,16 @@ namespace Eosat.Meta
     [DefaultExecutionOrder(-50)]          // before the locomotion scripts read Hovering
     public class UiHoverNav : MonoBehaviour
     {
+        /// <summary>True while an InputField has keyboard focus (typing an IP): desktop hotkeys must stay quiet.</summary>
+        public static bool IsTextInputFocused()
+        {
+            var es = UnityEngine.EventSystems.EventSystem.current;
+            var go = es ? es.currentSelectedGameObject : null;
+            if (!go) return false;
+            var f = go.GetComponent<UnityEngine.UI.InputField>();
+            return f && f.isFocused;
+        }
+
         /// <summary>True while any controller ray hovers a UI canvas.</summary>
         public static bool Hovering { get; private set; }
 

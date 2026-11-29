@@ -3,7 +3,7 @@ using UnityEngine;
 namespace Eosat
 {
     /// <summary>
-    /// Animates the two spring-loaded solar panels (Panel A = +Y wing, Panel B = -Y wing) and the antenna.
+    /// Animates the two spring-loaded solar panels (Panel A = wing_py, Panel B = wing_my; v3 CAD: on the +x / -x big faces) and the antenna.
     ///  - SetWingFractions(a, b): each panel's hinge angle (0-90 deg) follows the telemetry deployment fraction,
     ///    so a panel stuck at a partial angle is visibly stuck. The feed's panel rotation angle is never used.
     ///  - SetTargets(state): legacy feeds with only "deployed / stowed": both panels animate over panelDeploySeconds.
@@ -17,6 +17,8 @@ namespace Eosat
         [Tooltip("Single solar panel model: only Panel Hinge Right animates (follows Panel A); Panel Hinge Left is ignored and can be empty.")]
         public bool singlePanel;
         public Renderer antennaRenderer;
+        [Tooltip("Panel hinge axis (hinge local space). v3 CAD: +z (the top edge of each big face); stowed = +/-panelStowedAngle, deployed = 0 (level).")]
+        public Vector3 hingeAxis = Vector3.up;
 
         [Tooltip("Legacy state-only feeds: panel deployment animation time.")]
         public float panelDeploySeconds = 30f;
@@ -89,8 +91,9 @@ namespace Eosat
             }
             AntennaFraction = Mathf.MoveTowards(AntennaFraction, AntennaTarget, Time.deltaTime / Mathf.Max(0.01f, antennaDeploySeconds));
 
-            if (panelHingeRight) panelHingeRight.localRotation = Quaternion.Euler(0f, Mathf.Lerp(panelStowedAngle, 0f, WingPyFraction), 0f);
-            if (panelHingeLeft && !singlePanel) panelHingeLeft.localRotation = Quaternion.Euler(0f, -Mathf.Lerp(panelStowedAngle, 0f, WingMyFraction), 0f);
+            // Panel A (right hinge) folds +angle, Panel B (left) -angle about hingeAxis; 0 = deployed level.
+            if (panelHingeRight) panelHingeRight.localRotation = Quaternion.AngleAxis(Mathf.Lerp(panelStowedAngle, 0f, WingPyFraction), hingeAxis);
+            if (panelHingeLeft && !singlePanel) panelHingeLeft.localRotation = Quaternion.AngleAxis(-Mathf.Lerp(panelStowedAngle, 0f, WingMyFraction), hingeAxis);
             if (antennaHinge) antennaHinge.localRotation = Quaternion.Euler(Mathf.Lerp(antennaStowedAngle, 0f, AntennaFraction), 0f, 0f);
 
             if (antennaRenderer)

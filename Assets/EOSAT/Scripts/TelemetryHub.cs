@@ -8,6 +8,11 @@ namespace Eosat
     /// <summary>Where telemetry comes from. Values 0/1 match the old Simulated/Tcp so saved scenes keep their choice.</summary>
     public enum DataSource { SimulatedLocal = 0, Tcp8100 = 1, WebSocket8101 = 2 }
     public enum DataState { Waiting, Live, Delayed, Ghost, Lost }
+    /// <summary>
+    /// The ONE freshness state every screen shows (wall-display parity). Network data younger than 2 s = LIVE;
+    /// local sample / synthetic playback is never LIVE (SIM REPLAY); 2-5 s DELAYED; 5-60 s PREDICTED; 60 s+ SIGNAL LOST.
+    /// </summary>
+    public enum DisplayState { Waiting, Live, SimReplay, UserReplay, Delayed, Predicted, SignalLost }
     public enum LogKind { Sample, Power, Reject, Gap, Command, CommandReply, Anomaly }
 
     /// <summary>A background network feed that hands complete JSON strings to the main thread.</summary>
@@ -47,6 +52,8 @@ namespace Eosat
     {
         public const float MaxBufferSeconds = 7f;
         public const int PowerPort = 8103, CommandPort = 8104;
+        /// <summary>Freshness thresholds shared by every panel (seconds since the last valid packet).</summary>
+        public const float DelayedAfterSeconds = 2f, PredictedAfterSeconds = 5f, SignalLostAfterSeconds = 60f;
 
         [Tooltip("Active source at start. Switch at runtime with SwitchDataSource().")]
         public DataSource source = DataSource.SimulatedLocal;
@@ -69,8 +76,8 @@ namespace Eosat
         public bool quaternionScalarFirst = true;
         [Tooltip("Most queued messages handled per frame (stops a backlog from causing a hitch).")]
         public int maxMessagesPerFrame = 100;
-        [Tooltip("No sample for this long = not receiving (Prediction Mode label).")]
-        public float staleAfterSeconds = 3f;
+        [Tooltip("No sample for this long = not receiving. Forced to PredictedAfterSeconds (5 s) so every panel agrees.")]
+        public float staleAfterSeconds = PredictedAfterSeconds;
 
         [Header("Buffer (7 s maximum)")]
         [Range(1f, MaxBufferSeconds)]
@@ -83,7 +90,8 @@ namespace Eosat
         [Range(0f, 0.5f)] public float rateTolerance = 0.15f;
         public float dropoutWindowSeconds = 20f;
         [Range(0f, 1f)] public float maxDropoutFraction = 0.6f;
-        public float maxGapSeconds = MaxBufferSeconds;
+        [Tooltip("Gap that trips the catch system. Forced to PredictedAfterSeconds (5 s) so the dim starts with PREDICTED.")]
+        public float maxGapSeconds = PredictedAfterSeconds;
         [Tooltip("Seconds of healthy feed before the screens brighten again (no flicker).")]
         public float recoverSeconds = 3f;
 
@@ -112,8 +120,107 @@ namespace Eosat
 
         /// <summary>True once any sample has ever arrived (so "lost" is not shown before the first connection).</summary>
         public bool HasEverReceived { get; private set; }
-        /// <summary>Data was flowing and has stopped: the spacecraft is being shown from prediction.</summary>
+        /// <summary>Data was flowing and has stopped for 5 s+: the spacecraft is being shown from prediction.</summary>
         public bool PredictionMode => HasEverReceived && !ReceivingData && !ReplayMode;
+
+        // ---------------- One status for every screen ----------------
+        /// <summary>LIVE / SIM REPLAY / REPLAY / DELAYED / PREDICTED / SIGNAL LOST / WAITING - same thresholds everywhere.</summary>
+        public DisplayState Display
+        {
+            get
+            {
+                if (ReplayMode) return DisplayState.UserReplay;
+                if (!HasEverReceived) return DisplayState.Waiting;
+                float age = SecondsSinceData;
+                if (age < DelayedAfterSeconds) return IsNetworkSource ? DisplayState.Live : DisplayState.SimReplay;
+                if (age < PredictedAfterSeconds) return DisplayState.Delayed;
+                if (age < SignalLostAfterSeconds) return DisplayState.Predicted;
+                return DisplayState.SignalLost;
+            }
+        }
+
+        /// <summary>Bold status pill text (English; pass through LocalizationManager.Tr), e.g. "▲ DELAYED (+3.2 s)".</summary>
+        public string DisplayLabel
+        {
+            get
+            {
+                float age = SecondsSinceData;
+                switch (Display)
+                {
+                    case DisplayState.Live: return "● LIVE";
+                    case DisplayState.SimReplay: return "● SIM REPLAY";
+                    case DisplayState.UserReplay: return "◄ REPLAY";
+                    case DisplayState.Delayed: return $"▲ DELAYED (+{age.ToString("0.0", CultureInfo.InvariantCulture)} s)";
+                    case DisplayState.Predicted: return $"◊ PREDICTED (+{age:0} s)";
+                    case DisplayState.SignalLost: return $"× SIGNAL LOST (+{(int)(age / 60f)}m {(int)(age % 60f)}s)";
+                    default: return "WAITING FOR DATA";
+                }
+            }
+        }
+
+        /// <summary>Colour of the status pill (control-room wall palette).</summary>
+        public string DisplayColorHex => DisplayColor(Display);
+        public static string DisplayColor(DisplayState s) => s switch
+        {
+            DisplayState.Live => "#16A34A",
+            DisplayState.SimReplay => "#38BDF8",
+            DisplayState.UserReplay => "#EA8A0C",
+            DisplayState.Delayed => "#EA8A0C",
+            DisplayState.Predicted => "#7C5CF0",
+            DisplayState.SignalLost => "#E11D48",
+            _ => "#9AA6B8"
+        };
+        public static Color DisplayUnityColor(DisplayState s) => ColorUtility.TryParseHtmlString(DisplayColor(s), out var c) ? c : Color.gray;
+
+        /// <summary>Data provenance headline: LIVE OPS / LIVE TCP / LOCAL SAMPLE REPLAY / SYNTHETIC SIM / USER REPLAY.</summary>
+        public string ActiveSourceLabel
+        {
+            get
+            {
+                if (ReplayMode) return "USER REPLAY";
+                switch (source)
+                {
+                    case DataSource.WebSocket8101: return "LIVE OPS";
+                    case DataSource.Tcp8100: return "LIVE TCP";
+                    default: return replayFeed && replayFeed.Loaded && replayFeed.isActiveAndEnabled ? "LOCAL SAMPLE REPLAY" : "SYNTHETIC SIM";
+                }
+            }
+        }
+
+        /// <summary>Exact endpoint / file behind the data, e.g. "wss://ops.cgo.live/VR", "127.0.0.1:8100", "sample_vr_frames.ndjson (×30)".</summary>
+        public string ActiveEndpointDetail
+        {
+            get
+            {
+                if (ReplayMode) return "session log";
+                switch (source)
+                {
+                    case DataSource.WebSocket8101: return webSocketUri + (string.IsNullOrEmpty(HelloSource) ? "" : "  ·  " + HelloSource);
+                    case DataSource.Tcp8100: return $"{host}:{port}" + (string.IsNullOrEmpty(HelloSource) ? "" : "  ·  " + HelloSource);
+                    default:
+                        return replayFeed && replayFeed.Loaded && replayFeed.isActiveAndEnabled
+                            ? $"{replayFeed.fileName} (×{replayFeed.speed:0})" : "SimulatedSpacecraft (built-in)";
+                }
+            }
+        }
+
+        /// <summary>"source" / "schema" from the feed's hello frame (empty until one arrives).</summary>
+        public string HelloSource { get; private set; } = "";
+        public string HelloSchema { get; private set; } = "";
+        /// <summary>sim_time (UTC, Unix seconds) and met_s of the last packet actually received; -1 = none.</summary>
+        public double LastSampleUnix { get; private set; } = -1;
+        public double LastSampleMet { get; private set; } = -1;
+        public string LastDataUtc => LastSampleUnix > 0 ? FormatUtc(LastSampleUnix) : "--:--:-- UTC";
+        public static string FormatUtc(double unix) =>
+            DateTimeOffset.FromUnixTimeMilliseconds((long)(unix * 1000.0)).UtcDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+        public static string FormatMet(double met)
+        {
+            if (met < 0) return "T+--:--:--";
+            var ts = TimeSpan.FromSeconds(met);
+            return $"T+{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}";
+        }
+
+        SampleReplayFeed replayFeed;
         /// <summary>Seconds since the last valid sample (0 before the first one).</summary>
         public float SecondsSinceData => HasEverReceived ? Mathf.Max(0f, Time.time - LastSampleRealtime) : 0f;
 
@@ -152,8 +259,8 @@ namespace Eosat
         public string LinkError => client?.LastError;
         public bool PowerLinkConnected => powerClient != null && powerClient.Connected;
         public bool CommandLinkConnected => commandClient != null && commandClient.Connected;
-        /// <summary>Valid samples arrived within staleAfterSeconds.</summary>
-        public bool ReceivingData => Time.time - LastSampleRealtime <= staleAfterSeconds;
+        /// <summary>Valid samples arrived within the last 5 s (PredictedAfterSeconds).</summary>
+        public bool ReceivingData => Time.time - LastSampleRealtime < PredictedAfterSeconds;
         public bool IsNetworkSource => source != DataSource.SimulatedLocal;
         public bool ReplayMode { get; private set; }
 
@@ -181,6 +288,13 @@ namespace Eosat
         float windowStart = -1f, healthySince = -1f, lastGoodRealtime = -100f;
         long lastSeq = -1;
         int commandSeq;
+
+        void Awake()
+        {
+            replayFeed = GetComponent<SampleReplayFeed>();
+            staleAfterSeconds = PredictedAfterSeconds;      // older scenes serialized 3 s / 7 s: one rule for every panel
+            maxGapSeconds = PredictedAfterSeconds;
+        }
 
         void OnEnable() => StartClient();
         void OnDisable() => StopClient();
@@ -310,6 +424,7 @@ namespace Eosat
 
         void ResetFeedState()
         {
+            HelloSource = ""; HelloSchema = "";
             lastSeq = -1;           // a new feed restarts its seq counter; don't flag its first frame as a duplicate
             stamps.Clear();
             windowStart = -1f;
@@ -392,6 +507,8 @@ namespace Eosat
                 lastGoodRealtime = now;
                 if (windowStart < 0f) windowStart = now;
                 HasEverReceived = true;
+                if (sample.hasTime) LastSampleUnix = sample.unixTime;
+                if (sample.hasMet) LastSampleMet = sample.metSeconds;
                 GoodPackets++;
                 stamps.Enqueue(now);
                 history.Enqueue(sample);
@@ -407,7 +524,16 @@ namespace Eosat
             {
                 // Valid message with no state (e.g. smo-vr/1 "hello"): not an error.
                 IgnoredPackets++;
-                if (json.Contains("\"hello\"")) Debug.Log($"[EOSAT] Connected to simulator ({SourceLabel}): " + json);
+                if (json.Contains("\"hello\""))
+                {
+                    try
+                    {
+                        var h = JsonUtility.FromJson<HelloJson>(json);
+                        if (h != null) { HelloSource = h.source ?? ""; HelloSchema = h.schema ?? ""; }
+                    }
+                    catch { }
+                    Debug.Log($"[EOSAT] Connected to simulator ({SourceLabel}): source '{HelloSource}', schema '{HelloSchema}'");
+                }
             }
             else
             {
@@ -477,5 +603,10 @@ namespace Eosat
         }
 
         public void EmitReplayPower(PowerSample p) { if (ReplayMode && p != null) PowerReceived?.Invoke(p); }
+
+        /// <summary>The feed jumped (sample file looped / seeked): followers snap to the next sample instead of gliding.</summary>
+        public void NotifyResync() => Resynced?.Invoke();
+
+        [Serializable] class HelloJson { public string type; public string schema; public string source; }
     }
 }

@@ -191,10 +191,8 @@ namespace Eosat.MR
                 text += $"MODE {s.scMode}   AOCS {s.aocsMode}   {s.pointing}\n";
             text += "SUN " + (spacecraft.InEclipse ? "<color=#8899ff>ECLIPSE</color>" : "<color=#ffd34d>SUNLIT</color>");
             text += "   LINK " + (s != null && s.inContact ? $"<color=#44ff88>{s.groundStation.ToUpperInvariant()}</color>" : "<color=#888888>NO CONTACT</color>") + "\n";
-            if (deploy) text += "ANT " + deploy.AntennaStatus + "\nWINGS " + deploy.PanelsStatus + "\n";
-            text += "<color=#888888>" + (hub ? (replay && replay.Running ? $"CLIENT DATA REPLAY x{replay.speed:0}" : hub.SourceLabel) : "") + "</color>";
-            if (hub && hub.State != DataState.Live)
-                text += $"\n<color={DataLossOverlay.StateColor(hub.State)}>{hub.State.ToString().ToUpperInvariant()}  {hub.SecondsSinceData:0}s since data</color>";
+            if (deploy) text += "ANT " + deploy.AntennaStatus + "\nSOLAR PANEL " + deploy.PanelsStatus + "\n";
+            if (hub) text += $"<color={hub.DisplayColorHex}><b>{hub.DisplayLabel}</b></color>  <color=#9AA6B8>Source: {hub.ActiveSourceLabel}  {hub.ActiveEndpointDetail}</color>";
             readoutText.text = LocalizationManager.Tr(text);
         }
     }

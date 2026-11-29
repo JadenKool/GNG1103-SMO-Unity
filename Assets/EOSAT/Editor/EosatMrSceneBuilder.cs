@@ -33,7 +33,7 @@ namespace Eosat.EditorTools
         const float ClientEarthRadiusKm = 6371f;  // client simulator's Earth radius
         const float SatelliteScale = 0.15f;       // hovering model: 37 cm spacecraft drawn ~5.5 cm
         const float StandHeight = 0.25f;          // globe centre above the desk: free-floating, 13 cm gap under the 12 cm globe
-        static readonly Vector3 BoxMeters = new Vector3(0.10f, 0.37f, 0.23f);
+        static readonly Vector3 BoxMeters = new Vector3(0.10f, 0.366f, 0.226f);   // 6U bus (client ICD)
 
         // Ground stations the client simulator reports contact with (approximate public locations).
         static readonly (string name, float lat, float lon)[] Stations =
@@ -188,21 +188,8 @@ namespace Eosat.EditorTools
             detail.localPosition = new Vector3(0f, 0.21f, 0f);
             var model = Child("Model", detail);
             model.localScale = Vector3.one * SatelliteScale;
-            Prim(PrimitiveType.Cube, "Body (10x23x37 cm)", model, Vector3.zero, BoxMeters, mBody);
-            Prim(PrimitiveType.Cylinder, "Payload lens (nadir, +Z)", model, new Vector3(0, 0.185f, 0), new Vector3(0.05f, 0.006f, 0.05f), mLens);
-            var hingeR = Child("Panel Hinge R", model); hingeR.localPosition = new Vector3(0.053f, 0, 0.11f);
-            Prim(PrimitiveType.Cube, "Solar Panel R", hingeR, new Vector3(0.112f, 0, 0), new Vector3(0.22f, 0.34f, 0.004f), mPanel);
-            var hingeL = Child("Panel Hinge L", model); hingeL.localPosition = new Vector3(-0.053f, 0, 0.11f);
-            Prim(PrimitiveType.Cube, "Solar Panel L", hingeL, new Vector3(-0.112f, 0, 0), new Vector3(0.22f, 0.34f, 0.004f), mPanel);
-            var hingeA = Child("Antenna Hinge", model); hingeA.localPosition = new Vector3(0, -0.185f, 0.10f);
-            var rod = Prim(PrimitiveType.Cube, "Antenna", hingeA, new Vector3(0, -0.1f, 0), new Vector3(0.006f, 0.2f, 0.006f), mAntenna);
-            hingeR.localRotation = Quaternion.Euler(0, 90, 0);
-            hingeL.localRotation = Quaternion.Euler(0, -90, 0);
-            hingeA.localRotation = Quaternion.Euler(90, 0, 0);
-
             var deploy = detail.gameObject.AddComponent<DeployablesAnimator>();
-            deploy.panelHingeLeft = hingeL; deploy.panelHingeRight = hingeR; deploy.antennaHinge = hingeA;
-            deploy.antennaRenderer = rod.GetComponent<Renderer>();
+            EosatV3CadImporter.Apply(model, deploy);   // v3 SolidWorks model: bus, two panels, antenna
             var deployCtrl = detail.gameObject.AddComponent<SatelliteDeployControl>();
             deployCtrl.deployables = deploy;
             deployCtrl.hub = hub;

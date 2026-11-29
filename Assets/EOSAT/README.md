@@ -59,7 +59,7 @@ Everything below is built by **EOSAT > Build Combined Scene (MR tabletop + VR or
 - `WristTablet`: Face User **on** floats the iPad 13 cm above the wrist, turned toward your eyes. Turn it **off** for a rigid watch-face mount, then tune Rigid Local Position / Euler in the headset.
 - Canvas: `TelemetryReadoutUI` (data), `TabletUIController` (Antenna / Solar Panels / MR-VR toggles), `OrbitTargetToggleUI` (camera target), `ConnectionUIManager` (Source Drop-down, IP field, keypad).
 - **Connections** row = toggle: it shows or hides `Connections Panel (toggle)` through its On Value Changed → `GameObject.SetActive`.
-- **Controls guide**: `TrackingSpace/VR Controls Guide (centred pop-up, iPad CONTROLS toggle)`. The iPad **Controls** toggle shows it; `ComfortPlacement` puts it 0.8 m straight ahead each time it opens and hides it in MR.
+- **Controls**: the iPad and MR Telemetry Data **Controls** rows show / hide the button callouts on both controllers (`ControllerButtonCallouts.SetShown`). **Replay** is docked to the right of the iPad (Euler 0, -15, 0) and moves / hides with the wrist.
 - `Environment Switcher`: **VR Only Objects** = iPad; **MR Only Objects** = the Connection / Flight Map / Telemetry screens, so there is no Flight Map in VR.
 
 **2. MR Earth + mini Sun** (`Environment_MR/Globe Pivot`)
@@ -144,7 +144,7 @@ Passes and eclipses come from `OrbitPredictor`: circular propagation of the obse
 
 **EN / FR**: there is a "FRANÇAIS" toggle (`LanguageToggle`) on the Connection screen and the iPad. Code-set text goes through `LocalizationManager.Tr()`. Static labels have `LocalizedText`. Add new translations to `LocalizationManager.Fr` (English phrase → French). The choice is saved in PlayerPrefs.
 
-**Controller guide**: `RightHandAnchor/Controller Guide` > `ControllerAnnotationGuide` + CanvasGroup. It shows when the controller points more than 40° below eye level and hides above 25°. The MR or VR text is picked from the current mode.
+**Controller callouts**: `Left/RightHandAnchor/Controller Button Callouts` > `ControllerButtonCallouts`. Dark pill labels joined to each button by a curved line; text follows the mode (MR / VR) and language. Grip is hidden in VR, Left Wrist in MR, and the set hides while the controller is untracked. Button spots (`fallbackAnchorLocal`) and label spots (`labelOffsetLocal`) are controller-local metres: tune them in the Inspector for Quest 2 vs Quest 3 controllers.
 
 ## Credits
 - Earth day and night textures: NASA Blue Marble / Earth at Night derived maps, via the three.js examples repository (MIT).

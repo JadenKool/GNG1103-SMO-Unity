@@ -64,6 +64,33 @@ namespace Eosat
         public static string FormatUtc(double unixSeconds) =>
             UnixEpoch.AddSeconds(unixSeconds).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
 
+        /// <summary>
+        /// Attitude relative to LVLH (local vertical / local horizontal), aerospace 3-2-1 Euler angles in degrees.
+        /// LVLH: z = nadir (-position), y = -orbit normal (z x v), x = along-track (y x z). All inputs in ECI components;
+        /// q = body -> ECI (x, y, z, w). Returns (roll about body +X, pitch about +Y, yaw about +Z), each in [-180, 180].
+        /// Nominal nadir pointing (body +Z at Earth, +X along-track) gives (0, 0, 0).
+        /// </summary>
+        public static Vector3 LvlhEulerDeg(Vector3 posEci, Vector3 velEci, float qx, float qy, float qz, float qw)
+        {
+            Vector3 zl = -posEci.normalized;
+            Vector3 yl = Vector3.Cross(zl, velEci).normalized;
+            Vector3 xl = Vector3.Cross(yl, zl);
+            var q = new Quaternion(qx, qy, qz, qw);
+            Vector3 bx = q * new Vector3(1f, 0f, 0f), by = q * new Vector3(0f, 1f, 0f), bz = q * new Vector3(0f, 0f, 1f);
+            // M = body -> LVLH direction cosines: M[i][j] = lvlh_i . body_j
+            float m00 = Vector3.Dot(xl, bx), m10 = Vector3.Dot(yl, bx), m20 = Vector3.Dot(zl, bx);
+            float m21 = Vector3.Dot(zl, by), m22 = Vector3.Dot(zl, bz);
+            float roll = Mathf.Atan2(m21, m22) * Mathf.Rad2Deg;
+            float pitch = -Mathf.Asin(Mathf.Clamp(m20, -1f, 1f)) * Mathf.Rad2Deg;
+            float yaw = Mathf.Atan2(m10, m00) * Mathf.Rad2Deg;
+            return new Vector3(roll, pitch, yaw);
+        }
+
+        /// <summary>Body-frame vector (x, y, z) to the model's Unity-local axes (x = body X, y = body Z, z = body Y).</summary>
+        public static Vector3 BodyToUnityLocal(Vector3 b) => new Vector3(b.x, b.z, b.y);
+        /// <summary>Body angular-rate (pseudo-)vector to a Unity-local rotation axis: the axis swap is a reflection, so it flips.</summary>
+        public static Vector3 BodyRateAxisToUnityLocal(Vector3 w) => -new Vector3(w.x, w.z, w.y);
+
         public static bool IsFinite(Vector3 v) =>
             !(float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) ||
               float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z));

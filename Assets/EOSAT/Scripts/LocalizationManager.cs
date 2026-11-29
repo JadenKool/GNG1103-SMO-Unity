@@ -36,8 +36,8 @@ namespace Eosat
             ["VR CONTROLS"] = "COMMANDES RV", ["MR CONTROLS"] = "COMMANDES RM",
             // Toggles / rows
             ["Data Overlay"] = "Superposition des données", ["Deploy Antenna"] = "Déployer l'antenne",
-            ["Deploy Solar Panels"] = "Déployer le panneau solaire", ["Deploy Solar Panel"] = "Déployer le panneau solaire",
-            ["Antenna"] = "Antenne", ["Solar Panels"] = "Panneau solaire", ["Solar Panel"] = "Panneau solaire",
+            ["Deploy Solar Panels"] = "Déployer les panneaux solaires", ["Deploy Solar Panel"] = "Déployer le panneau solaire",
+            ["Antenna"] = "Antenne", ["Solar Panels"] = "Panneaux solaires", ["Solar Panel"] = "Panneau solaire",
             ["MR / VR View"] = "Vue RM / RV", ["FRANÇAIS"] = "FRANÇAIS", ["source, IP address"] = "source, adresse IP",
             ["ON"] = "ACTIVÉ", ["OFF"] = "DÉSACTIVÉ",
             ["DEPLOYED"] = "DÉPLOYÉ", ["DEPLOYING"] = "DÉPLOIEMENT", ["STOWED"] = "REPLIÉ", ["STOWING"] = "REPLIEMENT",
@@ -72,7 +72,7 @@ namespace Eosat
             ["Sim time"] = "Heure simulée", ["Position ECI"] = "Position ECI",
             ["Eclipse"] = "Éclipse", ["Pointing"] = "Pointage", ["Ground station"] = "Station sol",
             ["Antenna deploy"] = "Déploiement antenne", ["Buffer"] = "Mémoire tampon",
-            ["none"] = "aucune", ["yes"] = "oui", ["no"] = "non",
+            ["none"] = "aucune", ["yes"] = "oui", ["no"] = "non",   // single words last: full phrases above always win
             // Guides
             ["RIGHT STICK"] = "STICK DROIT", ["LEFT STICK"] = "STICK GAUCHE", ["TRIGGER"] = "GÂCHETTE", ["LEFT WRIST"] = "POIGNET GAUCHE",
             ["orbit the target - full 360°"] = "orbiter autour de la cible - 360°", ["up / down = zoom"] = "haut / bas = zoom",
@@ -96,7 +96,7 @@ namespace Eosat
             ["command link down - not sent"] = "liaison de commande coupée - non envoyée", ["sent on 8104"] = "envoyée sur 8104",
             ["STUCK"] = "COINCÉ", ["Panel A"] = "Panneau A", ["Panel B"] = "Panneau B",
             // Live readout / data table
-            ["LAT"] = "LAT", ["LON"] = "LON", ["BATT"] = "BATT", ["TEMP"] = "TEMP", ["LIVE"] = "EN DIRECT", ["NO DATA"] = "AUCUNE DONNÉE",
+            ["LAT"] = "LAT", ["LON"] = "LON", ["BATT"] = "BATT", ["TEMP"] = "TEMP", ["NO DATA"] = "AUCUNE DONNÉE",
             ["CMD"] = "CMD", ["UP"] = "ACTIVE", ["DOWN"] = "COUPÉE",
             ["Battery"] = "Batterie", ["Temperature"] = "Température", ["Bus voltage"] = "Tension du bus",
             ["Power gen / use"] = "Puissance prod. / cons.", ["Load shed"] = "Délestage", ["Altitude"] = "Altitude",
@@ -130,6 +130,68 @@ namespace Eosat
             ["Controls"] = "Commandes", ["guide in front of you"] = "guide devant vous", ["pop-up window"] = "fenêtre flottante",
             ["grab the bar to move, stick scrolls"] = "saisir la barre pour déplacer, le stick fait défiler",
             ["iPad: deploy, viewpoints, axes, replay, this guide"] = "iPad : déploiement, points de vue, axes, rejeu, ce guide",
+
+            // ---- Nov 29 fix pass: full phrases so short words ("ON", "no", "PANEL", "dropouts") never leave Franglais ----
+            // Status pill / provenance (shared by every screen)
+            ["LIVE OPS"] = "OPS EN DIRECT", ["LIVE TCP"] = "TCP EN DIRECT", ["LOCAL SAMPLE REPLAY"] = "REJEU DU FICHIER LOCAL",
+            ["SYNTHETIC SIM"] = "SIMULATION SYNTHÉTIQUE", ["USER REPLAY"] = "REJEU UTILISATEUR", ["SIM REPLAY"] = "REJEU SIM",
+            ["SIGNAL LOST"] = "SIGNAL PERDU", ["PREDICTED"] = "PRÉDIT", ["Predicted"] = "Prédit", ["WAITING FOR DATA"] = "EN ATTENTE DE DONNÉES",
+            ["session log"] = "journal de session", ["SimulatedSpacecraft (built-in)"] = "SimulatedSpacecraft (intégré)",
+            ["Last data:"] = "Dernières données :", ["Last data"] = "Dernières données", ["Source:"] = "Source :", ["Endpoint"] = "Point d'accès",
+            ["CONNECTED (RECEIVING)"] = "CONNECTÉ (RÉCEPTION)", ["SOCKET OPEN (NO DATA)"] = "SOCKET OUVERT (AUCUNE DONNÉE)",
+            ["DISCONNECTED"] = "DÉCONNECTÉ", ["SIM"] = "SIM",
+            ["POWER (8103): NO STREAM"] = "PUISSANCE (8103) : AUCUN FLUX", ["LOAD SHED"] = "DÉLESTAGE",
+            ["GEN"] = "PROD", ["USE"] = "CONS", ["BUS"] = "BUS",
+            ["SOLAR PANEL"] = "PANNEAU SOLAIRE", ["Solar panel"] = "Panneau solaire", ["Roll"] = "Roulis", ["Pitch"] = "Tangage", ["Yaw"] = "Lacet",
+            ["Spin"] = "Rotation", ["SUNLIGHT"] = "ENSOLEILLÉ",
+            // Pass 2: status prefixes, replay speed, controller callouts (ControllerButtonCallouts)
+            ["Panels"] = "Panneaux", ["on controllers"] = "sur les manettes", ["right of tablet"] = "à droite de la tablette",
+            ["THUMBSTICK"] = "JOYSTICK",
+            ["Laser click UI · Drag panel border · Laser-spin globe"] = "Clic laser sur l'interface · Glisser le bord d'un écran · Tourner le globe au laser",
+            ["Near-hand grab globe (spin) or panel border"] = "Saisie de près : globe (rotation) ou bord d'un écran",
+            ["On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth"] =
+                "Sur l'interface : naviguer / modifier l'IP / défiler le rejeu · En déplaçant un écran : haut / bas = éloigner / rapprocher",
+            ["Click highlighted UI button (when hovering a panel)"] = "Cliquer le bouton en surbrillance (en visant un écran)",
+            ["Switch MR tabletop / VR orbit"] = "Basculer table RM / orbite RV",
+            ["Orbit target (full 360°)"] = "Orbiter autour de la cible (360°)", ["Zoom in / out (up / down)"] = "Zoom avant / arrière (haut / bas)",
+            ["Laser click on iPad / Replay / UI"] = "Clic laser sur l'iPad / le rejeu / l'interface",
+            ["Recenter view (on panel: click UI)"] = "Recentrer la vue (sur un écran : cliquer)",
+            ["Switch VR orbit / MR tabletop"] = "Basculer orbite RV / table RM", ["Look at left wrist for iPad"] = "Regarder le poignet gauche pour l'iPad",
+            // Catch system reasons (TelemetryHub.DegradedReason)
+            ["no telemetry for"] = "aucune télémétrie depuis", ["dropouts in"] = "pertes dans", ["of the last"] = "des dernières",
+            ["feed at"] = "flux à", ["below"] = "sous", ["Catch system"] = "Système de rattrapage",
+            ["CLIENT DATA REPLAY"] = "REJEU DES DONNÉES CLIENT",
+            // Attitude labels / 3D markers
+            ["X ROLL"] = "X ROULIS", ["Y PITCH"] = "Y TANGAGE", ["Z YAW / NADIR"] = "Z LACET / NADIR", ["Z YAW"] = "Z LACET",
+            ["PAYLOAD (+Z)"] = "CHARGE UTILE (+Z)", ["ZENITH (-Z)"] = "ZÉNITH (-Z)", ["panel stowed"] = "panneau replié",
+            ["Z ECI (North)"] = "Z ECI (Nord)", ["Direction of travel"] = "Direction de vol", ["rel. Earth"] = "rel. Terre",
+            ["inertial"] = "inertiel", ["Spinning"] = "Rotation", ["Waiting for telemetry..."] = "En attente de télémétrie...",
+            ["Body axes"] = "Axes du satellite",
+            // Controls / hints
+            ["RAY ON A PANEL"] = "RAYON SUR UN PANNEAU", ["Replay"] = "Rejeu", ["MR / VR"] = "RM / RV", ["DEL"] = "SUPPR",
+            ["beside tablet"] = "à côté de la tablette", ["Status HUD"] = "Affichage d'état", ["top-left of view"] = "en haut à gauche de la vue", ["EOSAT-1 STATUS"] = "ÉTAT EOSAT-1", ["point at a screen's border, then drag it anywhere"] = "viser le bord d'un écran, puis le déplacer n'importe où",
+            ["STICK UP / DOWN"] = "STICK HAUT / BAS", ["while dragging: push / pull the screen"] = "pendant le déplacement : pousser / tirer l'écran",
+            ["no passthrough (space backdrop)"] = "pas de vue réelle (fond spatial)",
+            ["MR TABLETOP  |  grab the globe to spin it"] = "TABLE RM  |  saisir le globe pour le faire tourner",
+            ["VR ORBIT  |  L stick orbit, R stick zoom"] = "ORBITE RV  |  stick G orbite, stick D zoom",
+            ["RECENTER TABLETOP"] = "RECENTRER LA TABLE", ["Recenter tabletop"] = "Recentrer la table",
+            // Viewpoints
+            ["View:"] = "Vue :", ["Earth-up, looking at Earth"] = "Terre en haut, vers la Terre", ["Earth-up, looking at the Sun"] = "Terre en haut, vers le Soleil",
+            ["spacecraft-fixed, nadir"] = "lié au satellite, nadir", ["spacecraft-fixed, solar panel"] = "lié au satellite, panneau solaire",
+            ["free orbit"] = "orbite libre",
+            // Flight map
+            ["from the observed orbit rate"] = "d'après la vitesse orbitale observée", ["Training"] = "Entraînement",
+            ["In contact: LOS in"] = "En contact : perte du signal dans", ["Next AOS in"] = "Prochaine acquisition dans",
+            ["No pass in 24 h"] = "Aucun passage en 24 h", ["Max el"] = "Él max", ["In contact"] = "En contact",
+            ["Elevation"] = "Élévation", ["Range"] = "Distance", ["Power: SoC"] = "Puissance : charge", ["Data: peak fill"] = "Données : remplissage max",
+            ["Pass fit:"] = "Ajustement passage :", ["SoC at eclipse exit:"] = "Charge en sortie d'éclipse :",
+            ["power stream 8103 live"] = "flux de puissance 8103 en direct", ["no power stream (8103)"] = "aucun flux de puissance (8103)",
+            // Data table keys / values
+            ["Source"] = "Source", ["Simulated"] = "Simulé", ["Smoothing buffer"] = "Tampon de lissage", ["frames"] = "trames",
+            ["dup"] = "doublons", ["power"] = "puissance", ["commands"] = "commandes", ["Phase"] = "Phase", ["Power"] = "Puissance",
+            ["Panel A / B power"] = "Puissance panneaux A / B", ["Log"] = "Journal", ["No TelemetryHub"] = "Aucun TelemetryHub",
+            // Connection screen
+            ["SIMULATION (local)"] = "SIMULATION (local)", ["e.g. 8.232.20.196/VR"] = "ex. 8.232.20.196/VR", ["IP or IP/VR"] = "IP ou IP/VR",
         };
 
         static Regex phrase;

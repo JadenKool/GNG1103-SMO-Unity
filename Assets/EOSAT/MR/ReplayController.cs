@@ -11,13 +11,29 @@ using UnityEngine.UI;
 
 namespace Eosat.MR
 {
+    /// <summary>One replay window (MR tabletop console or VR panel beside the wrist iPad). All views stay in sync.</summary>
+    [System.Serializable]
+    public class ReplayView
+    {
+        public GameObject panel;
+        public Slider timeline;
+        public RectTransform markerRow;
+        public Text timeText;
+        public Text playLabel;
+        public Text speedLabel;
+        [Tooltip("Shown only in MR tabletop mode / only in VR mode (both off = shown in either).")]
+        public bool mrOnly, vrOnly;
+        [System.NonSerialized] public List<GameObject> markers = new List<GameObject>();
+    }
+
     public class ReplayController : MonoBehaviour
     {
         public TelemetryHub hub;
-        [Tooltip("Grabbable replay window (raw data list + timeline). Shown only while replaying.")]
+        [Tooltip("Replay windows: the fixed MR tabletop console and the VR panel beside the wrist iPad. Each shows only in its mode.")]
+        public ReplayView[] views = new ReplayView[0];
+        [Header("Legacy single window (used as one more view if set)")]
         public GameObject panel;
         public Slider timeline;
-        [Tooltip("Markers are created here, stretched over the timeline's width.")]
         public RectTransform markerRow;
         public Text timeText;
         public Text playLabel;
@@ -34,12 +50,48 @@ namespace Eosat.MR
         float t0, t1, cursor;
         bool playing, settingSlider;
         int speedIndex, lastSampleIdx = -1, lastPowerIdx = -1, errorCount = -1;
-        readonly List<GameObject> markers = new List<GameObject>();
+        readonly List<ReplayView> all = new List<ReplayView>();
 
         void Awake()
         {
-            if (timeline) { timeline.minValue = 0f; timeline.maxValue = 1f; timeline.onValueChanged.AddListener(OnScrub); }
-            if (panel) panel.SetActive(false);
+            all.Clear();
+            if (views != null) foreach (var v in views) if (v != null && v.panel) all.Add(v);
+            if (panel && !all.Exists(v => v.panel == panel))
+                all.Add(new ReplayView { panel = panel, timeline = timeline, markerRow = markerRow, timeText = timeText, playLabel = playLabel });
+            foreach (var v in all)
+            {
+                v.markers ??= new List<GameObject>();
+                if (v.timeline) { v.timeline.minValue = 0f; v.timeline.maxValue = 1f; v.timeline.onValueChanged.AddListener(OnScrub); }
+                v.panel.SetActive(false);
+            }
+        }
+
+        void OnEnable()
+        {
+            LocalizationManager.LanguageChanged += Label;
+            Eosat.Meta.EnvironmentSwitcher.ModeChanged += OnModeChanged;
+            Label();
+        }
+
+        void OnDisable()
+        {
+            LocalizationManager.LanguageChanged -= Label;
+            Eosat.Meta.EnvironmentSwitcher.ModeChanged -= OnModeChanged;
+        }
+
+        void OnModeChanged(Eosat.Meta.EnvironmentSwitcher.Mode _) => ShowPanels();
+
+        static bool IsMR => !Eosat.Meta.EnvironmentSwitcher.Instance || Eosat.Meta.EnvironmentSwitcher.Instance.IsMR;
+
+        /// <summary>Only the window that belongs to the current mode is visible (VR window never lingers in MR, and back).</summary>
+        void ShowPanels()
+        {
+            bool mr = IsMR;
+            foreach (var v in all)
+            {
+                bool modeOk = (!v.mrOnly || mr) && (!v.vrOnly || !mr);
+                if (v.panel.activeSelf != (Replaying && modeOk)) v.panel.SetActive(Replaying && modeOk);
+            }
         }
 
         public void ToggleReplay() => SetReplay(!Replaying);
@@ -48,21 +100,30 @@ namespace Eosat.MR
         {
             if (!hub || on == Replaying) return;
             var log = hub.SessionLog;
-            if (on && log.Count == 0) { Debug.Log("[Replay] Nothing logged yet."); return; }
+            if (on && log.Count == 0) { Debug.Log("[Replay] Nothing logged yet."); ReplayChanged?.Invoke(false); return; }
             Replaying = on;
             hub.SetReplayMode(on);
-            if (panel) panel.SetActive(on);
             playing = false;
+            ShowPanels();
             if (on)
             {
                 t0 = log[0].t; t1 = log[log.Count - 1].t;
                 errorCount = -1;
                 Seek(Mathf.Max(t0, t1 - 60f));        // start one minute back
             }
+            Label();
             ReplayChanged?.Invoke(on);
         }
 
-        public void TogglePlay() { playing = !playing; Label(); }
+        public void TogglePlay()
+        {
+            // PLAY at (or near) the live edge would stop at once: start from the beginning of the log instead.
+            if (Replaying && ShouldRewind(playing, cursor, t1)) Seek(t0);
+            playing = !playing; Label();
+        }
+
+        public static bool ShouldRewind(bool playing, float cursor, float end) => !playing && cursor >= end - 0.25f;
+        public static string SpeedText(float speed) => $"SPEED  x{speed:0}";
         public void NextSpeed() { speedIndex = (speedIndex + 1) % speeds.Length; Label(); }
         public void GoLive() => SetReplay(false);
 
@@ -80,13 +141,17 @@ namespace Eosat.MR
                 if (cursor >= t1) { cursor = t1; playing = false; Label(); }
                 Emit(false);
             }
-            if (timeline) { settingSlider = true; timeline.value = t1 > t0 ? (cursor - t0) / (t1 - t0) : 1f; settingSlider = false; }
-            if (timeText)
+            float val = t1 > t0 ? (cursor - t0) / (t1 - t0) : 1f;
+            var s = lastSampleIdx >= 0 && lastSampleIdx < log.Count ? log[lastSampleIdx].sample : null;
+            string sim = s != null && s.hasTime ? EciMath.FormatUtc(s.unixTime) : "--";
+            string label = LocalizationManager.Tr($"REPLAY  {sim}   -{t1 - cursor:0} s from live   x{speeds[speedIndex]:0}");
+            settingSlider = true;
+            foreach (var v in all)
             {
-                var s = lastSampleIdx >= 0 && lastSampleIdx < log.Count ? log[lastSampleIdx].sample : null;
-                string sim = s != null && s.hasTime ? EciMath.FormatUtc(s.unixTime) : "--";
-                timeText.text = LocalizationManager.Tr($"REPLAY  {sim}   -{t1 - cursor:0} s from live   x{speeds[speedIndex]:0}");
+                if (v.timeline) v.timeline.value = val;
+                if (v.timeText && v.timeText.text != label) v.timeText.text = label;
             }
+            settingSlider = false;
         }
 
         void OnScrub(float v) { if (!settingSlider && Replaying) Seek(Mathf.Lerp(t0, t1, v)); }
@@ -128,46 +193,55 @@ namespace Eosat.MR
 
         void RebuildMarkersIfNeeded(IReadOnlyList<LogEntry> log)
         {
-            if (!markerRow) return;
             int count = 0;
             for (int i = 0; i < log.Count; i++) if (log[i].IsError) count++;
             if (count == errorCount && Time.frameCount % 120 != 0) return;   // positions also slide as the log grows
             errorCount = count;
-            foreach (var m in markers) if (m) Destroy(m);
-            markers.Clear();
             float span = Mathf.Max(0.001f, t1 - t0);
-            for (int i = 0; i < log.Count; i++)
+            foreach (var view in all)
             {
-                var e = log[i];
-                if (!e.IsError) continue;
-                float x = (e.t - t0) / span;
-                // Generous invisible hit area (markerHitWidth px) around a thin blue tick that brightens / grows on hover.
-                var go = new GameObject("Marker " + e.kind, typeof(RectTransform), typeof(Image), typeof(Button));
-                var rt = (RectTransform)go.transform;
-                rt.SetParent(markerRow, false);
-                rt.anchorMin = new Vector2(x, 0f); rt.anchorMax = new Vector2(x, 1f);
-                rt.sizeDelta = new Vector2(markerHitWidth, 0f);
-                go.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0f);          // transparent, still raycast
-                var tick = new GameObject("Tick", typeof(RectTransform), typeof(Image));
-                var trt = (RectTransform)tick.transform;
-                trt.SetParent(rt, false);
-                trt.anchorMin = new Vector2(0.5f, 0.1f); trt.anchorMax = new Vector2(0.5f, 0.9f);
-                trt.sizeDelta = new Vector2(12f, 0f);
-                var tickImg = tick.GetComponent<Image>(); tickImg.color = Color.white; tickImg.raycastTarget = false;
-                var btn = go.GetComponent<Button>();
-                btn.targetGraphic = tickImg;
-                var cb = btn.colors;
-                cb.normalColor = markerColor; cb.highlightedColor = new Color(0.6f, 0.9f, 1f); cb.selectedColor = cb.highlightedColor;
-                cb.pressedColor = Color.white; cb.colorMultiplier = 1f; cb.fadeDuration = 0.05f;
-                btn.colors = cb;
-                go.AddComponent<MarkerHover>().tick = trt;
-                float when = e.t;
-                btn.onClick.AddListener(() => { playing = false; Label(); Seek(when - markerLeadSeconds); });
-                markers.Add(go);
+                foreach (var m in view.markers) if (m) Destroy(m);
+                view.markers.Clear();
+                if (!view.markerRow) continue;
+                for (int i = 0; i < log.Count; i++)
+                {
+                    var e = log[i];
+                    if (!e.IsError) continue;
+                    float x = (e.t - t0) / span;
+                    // Generous invisible hit area (markerHitWidth px) around a thin blue tick that brightens / grows on hover.
+                    var go = new GameObject("Marker " + e.kind, typeof(RectTransform), typeof(Image), typeof(Button));
+                    var rt = (RectTransform)go.transform;
+                    rt.SetParent(view.markerRow, false);
+                    rt.anchorMin = new Vector2(x, 0f); rt.anchorMax = new Vector2(x, 1f);
+                    rt.sizeDelta = new Vector2(markerHitWidth, 0f);
+                    go.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0f);          // transparent, still raycast
+                    var tick = new GameObject("Tick", typeof(RectTransform), typeof(Image));
+                    var trt = (RectTransform)tick.transform;
+                    trt.SetParent(rt, false);
+                    trt.anchorMin = new Vector2(0.5f, 0.1f); trt.anchorMax = new Vector2(0.5f, 0.9f);
+                    trt.sizeDelta = new Vector2(12f, 0f);
+                    var tickImg = tick.GetComponent<Image>(); tickImg.color = Color.white; tickImg.raycastTarget = false;
+                    var btn = go.GetComponent<Button>();
+                    btn.targetGraphic = tickImg;
+                    var cb = btn.colors;
+                    cb.normalColor = markerColor; cb.highlightedColor = new Color(0.6f, 0.9f, 1f); cb.selectedColor = cb.highlightedColor;
+                    cb.pressedColor = Color.white; cb.colorMultiplier = 1f; cb.fadeDuration = 0.05f;
+                    btn.colors = cb;
+                    go.AddComponent<MarkerHover>().tick = trt;
+                    float when = e.t;
+                    btn.onClick.AddListener(() => { playing = false; Label(); Seek(when - markerLeadSeconds); });
+                    view.markers.Add(go);
+                }
             }
         }
 
-        void Label() { if (playLabel) playLabel.text = LocalizationManager.Tr(playing ? "PAUSE" : "PLAY"); }
+        void Label()
+        {
+            string t = LocalizationManager.Tr(playing ? "PAUSE" : "PLAY");
+            string sp = LocalizationManager.Tr(SpeedText(speeds[speedIndex]));
+            foreach (var v in all) { if (v.playLabel) v.playLabel.text = t; if (v.speedLabel) v.speedLabel.text = sp; }
+            if (all.Count == 0 && playLabel) playLabel.text = t;
+        }
     }
 
     /// <summary>Blue replay marker: the tick widens while the ray hovers it.</summary>

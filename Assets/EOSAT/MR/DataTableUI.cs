@@ -52,12 +52,13 @@ namespace Eosat.MR
             if (!hub) { Row("Status", "No TelemetryHub", Bad); Flush(); return; }
 
             // ---- Connection ----
-            string port = hub.source == DataSource.Tcp8100 ? $"TCP {hub.port}" : hub.source == DataSource.WebSocket8101 ? "WebSocket 8101" : "Simulated";
-            Row("Source", hub.ReplayMode ? "REPLAY" : port, hub.ReplayMode ? Warn : null);
-            Row("Host", hub.IsNetworkSource ? hub.host : "local");
-            bool connected = hub.ReceivingData || hub.LinkConnected;
-            Row("Status", connected ? "CONNECTED" : hub.IsNetworkSource ? "CONNECTING" : "WAITING", connected ? Ok : Warn);
-            Row("Data state", hub.State.ToString().ToUpperInvariant(), DataLossOverlay.StateColor(hub.State));
+            // Persistent header: freshness, time of the last real data, and where it comes from.
+            Row("Data state", hub.DisplayLabel, hub.DisplayColorHex);
+            Row("Last data", hub.LastDataUtc + "   " + TelemetryHub.FormatMet(hub.LastSampleMet) + (hub.HasEverReceived ? $"   (+{hub.SecondsSinceData:0} s)" : ""));
+            Row("Source", hub.ActiveSourceLabel, hub.ReplayMode ? Warn : null);
+            Row("Endpoint", hub.ActiveEndpointDetail);
+            string link = hub.ReceivingData ? (hub.IsNetworkSource ? "CONNECTED (RECEIVING)" : "SIM REPLAY") : hub.LinkConnected ? "SOCKET OPEN (NO DATA)" : hub.IsNetworkSource ? "DISCONNECTED" : "WAITING";
+            Row("Status", link, hub.ReceivingData ? Ok : Warn);
             if (hub.Degraded) Row("Data loss", hub.DegradedReason, Bad);
             Row("Rate", $"{hub.PacketRateHz:0.0} Hz   dropouts {hub.DropoutFraction * 100f:0}% / {hub.dropoutWindowSeconds:0} s");
             if (hub.IsNetworkSource)

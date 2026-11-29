@@ -5,6 +5,7 @@ using Eosat.MR;
 using Oculus.Interaction;
 using Oculus.Interaction.DistanceReticles;
 using Oculus.Interaction.Editor.QuickActions;
+using Oculus.Interaction.Surfaces;
 using UnityEditor;
 using UnityEditor.Events;
 using UnityEditor.SceneManagement;
@@ -24,8 +25,8 @@ namespace Eosat.EditorTools
     ///     Play Space Layout           placed on the user at start (EyeLevelSpawner); stays with the player in both modes
     ///       Screen - Connection / Flight Map / Telemetry Data   (MR only; grab bar, laser grab + fast push/pull, SnapInteractor)
     ///       Layout Slot 1..5          (SnapInteractable)
-    ///     CenterEyeAnchor > VR Controls Guide   (VR only, pinned top-left of the view)
-    ///     LeftHandAnchor > Wrist iPad           (VR only: telemetry, deploy toggles, camera target, Connections drop-down)
+    ///     Left / RightHandAnchor > Controller Button Callouts   (both modes; Controls toggles show / hide)
+    ///     LeftHandAnchor > Wrist iPad           (VR only: telemetry, deploy toggles, camera target, Connections; Replay docked right)
     ///   Environment_MR                White Platform, Globe Pivot (fixed-size Earth, rotate-in-place grab, mini Sun)
     ///   Environment_VR                VR Earth, Spacecraft, Sun
     /// </summary>
@@ -42,10 +43,11 @@ namespace Eosat.EditorTools
         // Flight Map: wider canvas for the detailed layout (time, passes, link, map, plan strip, budgets).
         const float MapW = 1600f, MapH = 940f, MapPx = 0.00052f;                 // 0.83 x 0.49 m
         const float GlobeScale = 3.5f;          // Earth radius 0.12 m -> 0.42 m (84 cm across)
-        const float GlobeSwingGain = 3.5f;      // RotateInPlaceTransformer: degrees of Earth spin per degree of hand swing
+        const float GlobeSwingGain = 2.25f;     // RotateInPlaceTransformer: degrees of Earth spin per degree of hand swing (laser + near grab)
         const float EarthDistance = 1.2f;       // metres in front of the eyes
-        const float ScreenRadius = 0.9f;        // screens / slots sit on an arc this far from the user (comfortable focus)
-        const float PopupDistance = 0.8f;       // controls guide / replay window spawn this far in front
+        const float ScreenRadius = 1.10f;       // screens / slots sit on an arc this far from the user: neighbours 0.82 m apart, clear of the globe
+        // Telemetry Data screen: 1040 x 760 px at 0.66 mm per px = 0.69 x 0.50 m (room for the readout above the antenna bar).
+        const float TeleW = 1040f, TeleH = 760f, TelePx = 0.00066f;
 
         static readonly Color PanelBg = new Color(0.07f, 0.08f, 0.10f, 0.97f);
         static readonly Color BoxBg = new Color(0.13f, 0.15f, 0.18f, 1f);
@@ -56,6 +58,32 @@ namespace Eosat.EditorTools
 
         [MenuItem("EOSAT/Build Combined Scene (MR tabletop + VR orbit)")]
         public static void Menu() => Debug.Log("[EOSAT Combined]\n" + Build());
+
+        /// <summary>Batch (-executeMethod): import v3 CAD, refit both source scenes, build the combined scene, self-tests + audit. Exit code 1 on any error.</summary>
+        public static void BatchPass2()
+        {
+            int errors = 0;
+            void Count(string msg, string stack, LogType t) { if (t == LogType.Error || t == LogType.Exception || t == LogType.Assert) errors++; }
+            Application.logMessageReceived += Count;
+            try
+            {
+                Debug.Log("[EOSAT Pass 2] import: " + EosatV3CadImporter.Import());
+                foreach (var path in new[] { VrPath, MrPath })
+                {
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    Debug.Log($"[EOSAT Pass 2] {path}: " + EosatSatelliteModel.UpdateOpenScene());
+                }
+                Debug.Log("[EOSAT Combined]\n" + Build());
+                EosatParserTest.SelfTests();
+                string audit = EosatParserTest.Audit();
+                if (!audit.StartsWith("ALL OK")) Debug.LogError(audit); else Debug.Log(audit);
+                Debug.Log("[EOSAT Pass 2] build target: " + EditorUserBuildSettings.activeBuildTarget);
+            }
+            catch (System.Exception e) { Debug.LogException(e); }
+            finally { Application.logMessageReceived -= Count; }
+            Debug.Log($"[EOSAT Pass 2] done, {errors} error(s)");
+            EditorApplication.Exit(errors == 0 ? 0 : 1);
+        }
 
         public static string Build()
         {
@@ -90,6 +118,8 @@ namespace Eosat.EditorTools
             Put(mrTelemetry, systems);
             var hub = mrTelemetry.GetComponent<TelemetryHub>();
             hub.historySeconds = TelemetryHub.MaxBufferSeconds;   // 7 s smoothing buffer only; no loading screen, straight to live
+            hub.webSocketUri = "wss://ops.cgo.live/VR";           // client ops server (older scenes still had ws://127.0.0.1:8101/vr)
+            hub.staleAfterSeconds = TelemetryHub.PredictedAfterSeconds; hub.maxGapSeconds = TelemetryHub.PredictedAfterSeconds;
             EditorUtility.SetDirty(hub);
             Put(Find(scene, "EventSystem"), systems);
             Put(Find(scene, "Sun Light"), envMR, "Sun Light (MR)");
@@ -161,9 +191,11 @@ namespace Eosat.EditorTools
             foreach (var old in globe.GetComponents<PlaceInFrontOnStart>()) Object.DestroyImmediate(old);
             foreach (var old in globe.GetComponents<EyeLevelSpawner>()) Object.DestroyImmediate(old);
             globe.transform.localScale = Vector3.one * GlobeScale;
-            globe.transform.SetPositionAndRotation(new Vector3(0f, 1.5f, EarthDistance), Quaternion.identity);
+            globe.transform.SetPositionAndRotation(new Vector3(0f, 1.15f, EarthDistance), Quaternion.identity);
             var spawner = globe.AddComponent<EyeLevelSpawner>();
-            SetProps(spawner, ("target", globe.transform), ("head", centerT), ("forwardDistance", EarthDistance), ("heightOffset", 0f), ("rightOffset", 0f));
+            // Chest / table height, placed once: A / X never re-place it (they click UI; stray presses snapped the globe).
+            SetProps(spawner, ("target", globe.transform), ("head", centerT), ("forwardDistance", EarthDistance), ("heightOffset", -0.28f), ("rightOffset", 0f),
+                              ("recenterInput", false));
             // Fixed size: no thumbstick zoom (EnvironmentSwitcher auto-finds a TabletopZoom, so none may exist).
             foreach (var z in Object.FindObjectsByType<TabletopZoom>(FindObjectsInactive.Include)) Object.DestroyImmediate(z);
             foreach (var icon in globe.GetComponentsInChildren<ReticleDataIcon>(true)) Object.DestroyImmediate(icon);
@@ -173,20 +205,44 @@ namespace Eosat.EditorTools
             var spin = globe.AddComponent<RotateInPlaceTransformer>();
             // The MR EarthController sits on the MR environment root; its earthBody is the globe's Earth.
             var mrEarth = envMR.GetComponentsInChildren<EarthController>(true).FirstOrDefault(e => e.earthBody && e.earthBody.IsChildOf(globe.transform));
-            SetProps(spin, ("swingGain", GlobeSwingGain), ("earth", mrEarth));
+            // Whole-system spin: the grab turns the Globe Pivot about its polar axis, so Earth, ground stations, orbit, satellite
+            // and the miniature Sun all turn together (stations stay under their links). EarthController keeps true GMST inside.
+            SetProps(spin, ("swingGain", GlobeSwingGain));
             // Serialized fields (warns in the Console if ISDK renames them) - Grabbable picks these up in Start.
             if (globeGrab) SetProps(globeGrab, ("_oneGrabTransformer", spin), ("_twoGrabTransformer", spin));
-            log.Add("MR globe: fixed size and place; grab spins ONLY the Earth about its polar axis (x" + GlobeSwingGain + "); globe, orbit and Sun stay put"
-                    + (mrEarth ? "" : "  (WARNING: no EarthController drives the globe's Earth - falls back to turning the globe about its axis)"));
+            log.Add("MR globe: fixed size and place; grab spins the whole system (Earth, stations, orbit, satellite, Sun) about the polar axis");
             // Laser / distance grab: back to each interaction's own ISDK provider (object rides rigidly on the ray).
             foreach (var mp in globe.GetComponents<MoveAtSourceProvider>()) Object.DestroyImmediate(mp);
             foreach (var ri in globe.GetComponentsInChildren<RayInteractable>(true)) { var p = ri.GetComponent<IMovementProvider>(); if (p != null) { ri.InjectOptionalMovementProvider(p); EditorUtility.SetDirty(ri); } }
             foreach (var dg in globe.GetComponentsInChildren<DistanceGrabInteractable>(true)) { var p = dg.GetComponent<IMovementProvider>(); if (p != null) { dg.InjectOptionalMovementProvider(p); EditorUtility.SetDirty(dg); } }
             foreach (var dh in globe.GetComponentsInChildren<Oculus.Interaction.HandGrab.DistanceHandGrabInteractable>(true)) { var p = dh.GetComponent<IMovementProvider>(); if (p != null) { dh.InjectOptionalMovementProvider(p); EditorUtility.SetDirty(dh); } }
+            // No distance-grab magnet on the globe: its wide cone stole the pointer from nearby screens and buttons.
+            int removedDistance = 0;
+            foreach (var mb in globe.GetComponentsInChildren<MonoBehaviour>(true)
+                         .Where(m => m is DistanceGrabInteractable || m is Oculus.Interaction.HandGrab.DistanceHandGrabInteractable).ToList())
+            {
+                if (!mb) continue;
+                var go = mb.gameObject;
+                if (go != globe) { Object.DestroyImmediate(go); removedDistance++; } else { Object.DestroyImmediate(mb); removedDistance++; }
+            }
+            var globeCol = globe.GetComponent<SphereCollider>();
+            if (globeCol) { globeCol.radius = 0.12f; EditorUtility.SetDirty(globeCol); }          // exactly the Earth surface (0.42 m)
+            // The distance grab was the globe's only remote grab: laser (ray) grab in its place, so Trigger on the globe spins it.
+            bool addedRay = false;
+            if (!globe.GetComponentInChildren<RayInteractable>(true)) { QuickActionsAPI.AddRayGrabInteraction(globe); addedRay = true; }
+            foreach (var cs in globe.GetComponentsInChildren<ColliderSurface>(true)) if (globeCol) SetProps(cs, ("_collider", globeCol));
+            foreach (var ri in globe.GetComponentsInChildren<RayInteractable>(true))
+            {
+                var so = new SerializedObject(ri); var tb = so.FindProperty("_tiebreakerScore");
+                if (tb != null) { tb.intValue = -10; so.ApplyModifiedPropertiesWithoutUndo(); }    // screens and buttons always win the ray
+            }
+            log.Add($"MR globe: {removedDistance} distance-grab interactable(s) removed, {(addedRay ? "ray grab added" : "ray grab kept")} (Earth-surface collider, tiebreaker -10), near-hand grab kept");
 
             var mrSc = globe.GetComponentsInChildren<SpacecraftController>(true).First();
             var vrSc = vrSpacecraftGo.GetComponent<SpacecraftController>();
             var overlay = globe.GetComponentInChildren<TelemetryOverlay>(true);
+            // Older scenes serialized 60 s, which froze the orbit after a minute without data.
+            foreach (var sc in new[] { mrSc, vrSc }) if (sc) { sc.maxPredictionSec = 5400f; EditorUtility.SetDirty(sc); }
 
             // Miniature Sun: always visible (was only shown with the Data overlay), 3 Earth radii out along the real Sun direction.
             foreach (var ms in envMR.GetComponentsInChildren<MrSunLight>(true))
@@ -254,7 +310,8 @@ namespace Eosat.EditorTools
             platform.GetComponent<Renderer>().sharedMaterial = MakeLit("COMBINED_WhitePlatform", new Color(0.95f, 0.95f, 0.95f), 0f, 0.2f);
             platform.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             var platSpawner = platform.AddComponent<EyeLevelSpawner>();
-            SetProps(platSpawner, ("target", platform.transform), ("head", centerT), ("forwardDistance", 0.6f), ("heightOffset", -0.01f), ("placeOnFloor", true), ("recenterInput", false));
+            SetProps(platSpawner, ("target", platform.transform), ("head", centerT), ("forwardDistance", 0.6f), ("heightOffset", -0.01f), ("placeOnFloor", true), ("recenterInput", false),
+                                  ("spawnOnStart", false));   // placed by the globe's spawner, same frame
 
             // ================= Deployables: one control for the MR and the VR model =================
             var vrAnim = vrSpacecraftGo.GetComponent<DeployablesAnimator>();
@@ -264,12 +321,13 @@ namespace Eosat.EditorTools
             var deploy = deployGo.AddComponent<SatelliteDeployControl>();
             deploy.deployables = mrAnim; deploy.mirrors = vrAnim ? new[] { vrAnim } : new DeployablesAnimator[0];
             deploy.hub = hub; deploy.followTelemetry = true;
-            // Two solar panels: Panel A = right hinge (wing +Y), Panel B = left hinge (wing -Y), each driven 0-90 deg by its telemetry fraction.
+            // v3 SolidWorks model on both spacecraft: Panel A (+x) follows wing_py, Panel B (-x) follows wing_my, antenna.
             foreach (var a in new[] { mrAnim, vrAnim })
             {
                 if (!a) continue;
-                a.singlePanel = false;
-                if (a.panelHingeLeft) a.panelHingeLeft.gameObject.SetActive(true);
+                var container = EosatV3CadImporter.ContainerOf(a);
+                if (container) EosatV3CadImporter.Apply(container, a); else log.Add("MISSING: model container for " + a.name);
+                a.antennaDeploySeconds = 0.25f;                     // matches the C# default (older scenes serialized 5 s)
                 EditorUtility.SetDirty(a);
             }
             if (overlay) { overlay.deploy = deploy; EditorUtility.SetDirty(overlay); }
@@ -278,17 +336,31 @@ namespace Eosat.EditorTools
             // ================= Play-space layout: screens, slots, VR console =================
             var layout = new GameObject("Play Space Layout (placed on the user at start)");
             layout.transform.SetParent(orbitRig.transform, false);
-            layout.transform.localPosition = new Vector3(0f, 1.5f, 0f);
+            layout.transform.localPosition = new Vector3(0f, 1.30f, 0f);
             var layoutSpawner = layout.AddComponent<EyeLevelSpawner>();
-            SetProps(layoutSpawner, ("target", layout.transform), ("head", centerT), ("forwardDistance", 0f), ("heightOffset", 0f), ("recenterInput", false));
+            // Screen centres a little below eye level: natural gaze, never looking up into the ceiling.
+            SetProps(layoutSpawner, ("target", layout.transform), ("head", centerT), ("forwardDistance", 0f), ("heightOffset", -0.14f), ("recenterInput", false),
+                                    ("spawnOnStart", false));
+            // One spawn for globe, screen arc and platform: the globe's spawner places all three from the same head pose.
+            var spso = new SerializedObject(spawner);
+            var followers = spso.FindProperty("syncFollowers");
+            followers.arraySize = 2;
+            followers.GetArrayElementAtIndex(0).objectReferenceValue = layoutSpawner;
+            followers.GetArrayElementAtIndex(1).objectReferenceValue = platSpawner;
+            spso.ApplyModifiedPropertiesWithoutUndo();
 
             var slotLineMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/EOSAT/Materials/MR_Line.mat");
             if (!slotLineMat) slotLineMat = AssetDatabase.GetBuiltinExtraResource<Material>("Sprites-Default.mat");
             var barMat = MakeTransparent("COMBINED_GrabBar", new Color(1f, 1f, 1f, 0.45f));
+            // Button callouts on both controllers (both modes); the Controls rows on the iPad and Telemetry Data toggle them.
+            var callouts = BuildControllerCallouts(rigGo.transform.Find("TrackingSpace/LeftHandAnchor"), rigGo.transform.Find("TrackingSpace/RightHandAnchor"), centerT);
 
             // Slots on an arc around the user: angle (deg, + = right), height above eye level, tilt.
             // Spread a little wider than before: the screens grew (bigger fonts) and the Flight Map is 1.2 m wide.
-            var slotDefs = new (float angle, float up, float tilt)[] { (-96f, 0f, 0f), (-48f, 0f, 0f), (48f, 0f, 0f), (96f, 0f, 0f), (0f, 0.5f, -25f) };
+            // Four slots only (the old overhead slot 5 sat inside the globe and pulled screens onto it).
+            // Far left Connection, inner left Data Table, inner right Flight Map, far right Telemetry Data.
+            // 1.10 m arc at -86 / -42 / +42 / +86 deg: the far slots stay in front (z = +0.077 m), neighbours 0.82 m apart.
+            var slotDefs = new (float angle, float up, float tilt)[] { (-86f, 0f, 0f), (-42f, 0f, 0f), (42f, 0f, 0f), (86f, 0f, 0f) };
             var slots = new List<SnapInteractable>();
             for (int i = 0; i < slotDefs.Length; i++)
             {
@@ -302,7 +374,7 @@ namespace Eosat.EditorTools
 
             var screens = new List<GameObject>();
             // Screen 1 - Connection
-            var s1 = BuildScreen("Screen - Connection", layout.transform, slots[1], barMat, out var c1);
+            var s1 = BuildScreen("Screen - Connection", layout.transform, slots[0], barMat, out var c1);
             var conn = BuildConnectionUI(c1, hub);
             AddOverlay(c1, hub, mrSc, 0.55f);
             // Screen 2 - Flight Map
@@ -311,14 +383,15 @@ namespace Eosat.EditorTools
             AddOverlay(c2, hub, mrSc, 0.8f);
             // Replay (session log scrubber) - grabbable pop-up window, opened from the Data Table / iPad.
             var trackingSpace = rigGo.transform.Find("TrackingSpace");
-            var replay = BuildReplayPanel(centerT, trackingSpace, systems.transform, hub, deploy, barMat);
+            var replay = BuildReplayPanel(layout.transform, systems.transform, hub, deploy, out var mrReplayPanel);
             // Screen 3 - Telemetry Data
-            var s3 = BuildScreen("Screen - Telemetry Data", layout.transform, slots[3], barMat, out var c3);
-            var tabletUi = BuildTelemetryUI(c3, hub, overlay, deploy);
+            var s3 = BuildScreen("Screen - Telemetry Data", layout.transform, slots[3], barMat, out var c3, TeleW, TeleH, TelePx);
+            var tabletUi = BuildTelemetryUI(c3, hub, overlay, deploy, replay, callouts);
+            foreach (var r in c3.GetComponentsInChildren<TelemetryReadoutUI>(true)) { r.spacecraft = mrSc; EditorUtility.SetDirty(r); }
             AddOverlay(c3, hub, mrSc, 0.8f);
             LanguageRow(c1, 724, 18, 240, 64);
             // Screen 0 - Data Table (connection + live key / value pairs at 1 Hz), taller for the extra rows
-            var s0 = BuildScreen("Screen - Data Table", layout.transform, slots[0], barMat, out var c0, ScreenW, 820f, Px);
+            var s0 = BuildScreen("Screen - Data Table", layout.transform, slots[1], barMat, out var c0, ScreenW, 820f, Px);
             BuildDataTableUI(c0, hub, deploy, replay);
             AddOverlay(c0, hub, mrSc, 0.55f);
             screens.AddRange(new[] { s0, s1, s2, s3 });
@@ -331,12 +404,23 @@ namespace Eosat.EditorTools
             var hints = layout.AddComponent<LayoutSlotHints>();
             hints.screens = screens.Select(s => s.transform).ToArray();
             hints.outlines = slots.Select(s => (Renderer)s.GetComponent<LineRenderer>()).ToArray();
-            log.Add($"Screens: Data Table / Connection / Flight Map ({MapW * MapPx:0.00} x {MapH * MapPx:0.00} m) / Telemetry Data ({ScreenW * Px:0.00} x {ScreenH * Px:0.00} m) at {ScreenRadius} m; " +
-                    "laser = push / pull + pitch / roll only, grab bar (direct grab) = free move, SnapInteractor; " + slots.Count + " layout slots");
+            log.Add($"Screens: Data Table / Connection / Flight Map ({MapW * MapPx:0.00} x {MapH * MapPx:0.00} m) / Telemetry Data ({TeleW * TelePx:0.00} x {TeleH * TelePx:0.00} m) at {ScreenRadius} m; " +
+                    "border drag (laser or hand) = full 3D move, always upright; SnapInteractor; " + slots.Count + " layout slots (Connection far left, Telemetry far right)");
 
             // ---------- VR scene extras: translucent Earth, ground track, Earth vector, axes toggle ----------
             var vrEarth = envVR.GetComponentInChildren<EarthController>(true);
             VrSceneExtras(vrEarth, vrSc, vrSpacecraftGo, log);
+            // Vectors shorter than the 0.494-unit altitude; no 3D quaternion text; roll / pitch / yaw on the body axes.
+            foreach (var sv in vrSpacecraftGo.GetComponentsInChildren<SunVector>(true)) { sv.length = 0.36f; EditorUtility.SetDirty(sv); }
+            foreach (var ag in vrSpacecraftGo.GetComponentsInChildren<AttitudeGuides>(true)) { ag.travelLength = 0.36f; ag.showQuaternionGuide = false; EditorUtility.SetDirty(ag); }
+            // VR: no 3D "X ROLL / Y PITCH / Z YAW" text over the spacecraft (roll / pitch / yaw stay on the status HUD and iPad);
+            // the RGB body-axis lines stay, toggled by AxesToggle.
+            foreach (var r in vrSpacecraftGo.GetComponentsInChildren<RollAxisDisplay>(true)) Object.DestroyImmediate(r);
+            int hiddenLabels = 0;
+            foreach (var tm in vrSpacecraftGo.GetComponentsInChildren<TextMesh>(true))
+                if (tm.name == "Label X" || tm.name == "Label Y" || tm.name == "Label Z") { tm.gameObject.SetActive(false); hiddenLabels++; }
+            if (mrSc && !mrSc.GetComponent<RollAxisDisplay>()) mrSc.gameObject.AddComponent<RollAxisDisplay>().spacecraft = mrSc;
+            log.Add($"Attitude: quaternion text off; VR body-axis labels hidden ({hiddenLabels}), no RollAxisDisplay in VR; Sun / travel vectors 0.36 units");
             var axesUi = new GameObject("Axes Toggle (UI target)").AddComponent<AxesToggle>();
             axesUi.transform.SetParent(systems.transform, false);
 
@@ -349,21 +433,28 @@ namespace Eosat.EditorTools
             // Controller navigation of any panel the ray hovers (sticks move between buttons / IP octets, A / X click).
             new GameObject("UI Hover Navigation (sticks + A / X on panels)").AddComponent<UiHoverNav>().transform.SetParent(systems.transform, false);
 
-            // ================= VR: controls guide (centred pop-up, iPad toggle) + left-wrist iPad =================
-            var guide = BuildVrGuide(centerT, trackingSpace, envVR);
-            guide.gameObject.SetActive(false);
+            // ================= VR: left-wrist iPad with docked Controls guide + Replay, status HUD =================
             var leftAnchor = rigGo.transform.Find("TrackingSpace/LeftHandAnchor");
-            var ipad = BuildWristIpad(leftAnchor, hub, deploy, orbit, mrSc, replay, axesUi, guide.gameObject, out var ipadUi);
-            QuickActionsAPI.AddRayCanvasInteraction(ipad.gameObject);
-            QuickActionsAPI.AddPokeCanvasInteraction(ipad.gameObject);
-            ipad.transform.parent.gameObject.SetActive(false);
+            var statusHud = BuildVrStatusHud(centerT, trackingSpace, envVR, hub, vrSc, deploy);
+            var ipad = BuildWristIpad(leftAnchor, hub, deploy, orbit, vrSc, replay, axesUi, statusHud, callouts, out var ipadUi);
+            foreach (var c in ipad.transform.parent.GetComponentsInChildren<Canvas>(true))
+            {
+                // Interactors live on CHILD objects of the canvas (QuickActions): a second pair made every click fire twice.
+                if (c.GetComponentInChildren<PointableCanvas>(true) || c.transform.parent.GetComponentInParent<Canvas>(true) && c.transform.parent.GetComponentInParent<Canvas>(true) != c) continue;
+                QuickActionsAPI.AddRayCanvasInteraction(c.gameObject);
+                QuickActionsAPI.AddPokeCanvasInteraction(c.gameObject);
+            }
+            var ipadMount = ipad.transform.parent.parent.gameObject;             // Wrist iPad (VR, left wrist)
+            ipadMount.SetActive(false);
 
             // Command banner (both modes): floats above the MR Earth, lazily follows the top of the view in VR. Never on the iPad.
             BuildCommandBanner(centerT, trackingSpace, globe.transform, deploy);
-            // Controller guide on the right controller: fades in when it is tilted down toward the body.
-            BuildControllerGuide(rigGo.transform.Find("TrackingSpace/RightHandAnchor"), centerT);
-            log.Add("Added: 7 s smoothing buffer (no loading screen), Data Table, command banner, grabbable Replay window + timeline, EN/FR toggles, two solar panels, Simulation Mode, body axes toggle, UI stick navigation, controller tilt guide");
-            log.Add("VR: controls guide = centred pop-up from the iPad CONTROLS toggle; wrist iPad on LeftHandAnchor (telemetry, deploy + Simulation Mode, viewpoints, axes, replay, connections, controls)");
+            // Both Controls rows (MR Telemetry Data + wrist iPad) mirror the shared shown state on both controllers.
+            var controlsRows = Object.FindObjectsByType<Toggle>(FindObjectsInactive.Include).Where(t => t.name == "Row Controls").ToArray();
+            foreach (var co in rigGo.GetComponentsInChildren<ControllerButtonCallouts>(true)) { co.toggles = controlsRows; EditorUtility.SetDirty(co); }
+            log.Add($"Controller callouts: {rigGo.GetComponentsInChildren<ControllerButtonCallouts>(true).Length} controllers, {controlsRows.Length} Controls toggles");
+            log.Add("Added: 7 s smoothing buffer, Data Table, command banner, Replay (fixed MR console + VR panel beside the iPad), EN/FR, v3 CAD model (two panels), Simulation Mode, body axes toggle, UI stick navigation, controller button callouts");
+            log.Add("VR: wrist iPad on LeftHandAnchor; Replay docked right of it (moves / hides with the wrist); status HUD top-left of the view");
 
             // Any snap-back zones the Quick Actions may have added: screens must stay where they are released.
             foreach (var go in Object.FindObjectsByType<GameObject>(FindObjectsInactive.Include))
@@ -409,9 +500,10 @@ namespace Eosat.EditorTools
             sso.FindProperty("passthroughLayer").objectReferenceValue = passLayer;
             // No skybox in VR: the procedural one drew its own sun disc (the "second sun") and a grey horizon. Space is black.
             sso.FindProperty("vrSkybox").objectReferenceValue = null;
+            sso.FindProperty("mrSkybox").objectReferenceValue = EosatSpaceBackground.EnsureMaterial(out _);   // star field instead of grey when there is no passthrough
             // VR: wrist iPad only (the guide is shown from the iPad toggle and hides itself in MR). MR: the floating screens.
-            SetArray(sso.FindProperty("vrOnlyObjects"), ipad.transform.parent.gameObject);
-            SetArray(sso.FindProperty("mrOnlyObjects"), s0, s1, s2, s3);
+            SetArray(sso.FindProperty("vrOnlyObjects"), ipadMount, statusHud);
+            SetArray(sso.FindProperty("mrOnlyObjects"), s0, s1, s2, s3, mrReplayPanel);
             sso.ApplyModifiedPropertiesWithoutUndo();
             tabletUi.switcher = sw; EditorUtility.SetDirty(tabletUi);
             ipadUi.switcher = sw; EditorUtility.SetDirty(ipadUi);
@@ -472,32 +564,44 @@ namespace Eosat.EditorTools
             crt.localScale = Vector3.one * px;
             var bg = Stretch(crt, "Background"); Img(bg, PanelBg, true);
 
-            // Grab bar: transparent pill under the screen (like Meta Home windows). The ONLY collider of the screen.
-            float halfH = h * px * 0.5f;
-            var bar = new GameObject("Grab Bar (point + trigger / pinch to move)");
-            bar.transform.SetParent(root.transform, false);
-            bar.transform.localPosition = new Vector3(0f, -halfH - 0.05f, 0f);
-            var col = bar.AddComponent<BoxCollider>(); col.size = new Vector3(0.40f, 0.07f, 0.05f);   // generous target for the laser
+            // Invisible drag border all round the screen (like a desktop window frame), plus the visible pill at the bottom.
+            // These strips are the ONLY colliders of the screen, so clicks inside the canvas never start a drag.
+            float halfH = h * px * 0.5f, halfW = w * px * 0.5f;
+            const float Rim = 0.05f, Depth = 0.03f;
+            var border = new GameObject("Drag Border (point + trigger / pinch on the edge to move)");
+            border.transform.SetParent(root.transform, false);
+            void Strip(string n, Vector3 pos, Vector3 size)
+            {
+                var sgo = new GameObject(n); sgo.transform.SetParent(border.transform, false); sgo.transform.localPosition = pos;
+                sgo.AddComponent<BoxCollider>().size = size;
+            }
+            Strip("Top", new Vector3(0f, halfH + Rim * 0.5f, 0f), new Vector3(w * px + 2f * Rim, Rim, Depth));
+            Strip("Bottom (with pill)", new Vector3(0f, -halfH - 0.03f, 0f), new Vector3(w * px + 2f * Rim, 0.06f, Depth));
+            Strip("Left", new Vector3(-halfW - Rim * 0.5f, 0f, 0f), new Vector3(Rim, h * px, Depth));
+            Strip("Right", new Vector3(halfW + Rim * 0.5f, 0f, 0f), new Vector3(Rim, h * px, Depth));
             var pill = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             pill.name = "Pill (visual)";
             Object.DestroyImmediate(pill.GetComponent<Collider>());
-            pill.transform.SetParent(bar.transform, false);
+            pill.transform.SetParent(border.transform, false);
+            pill.transform.localPosition = new Vector3(0f, -halfH - 0.03f, 0f);
             pill.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
             pill.transform.localScale = new Vector3(0.022f, 0.15f, 0.022f);                         // 30 cm long, 2.2 cm thick
             var pr = pill.GetComponent<Renderer>(); pr.sharedMaterial = barMat; pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
-            // ISDK: near grab + laser (ray) grab. Added before the canvas surfaces so only the bar is grabbable.
-            // Direct (near) grab of the bar = free move. Laser = push / pull along the ray + pitch / roll, never sideways.
+            // ISDK: near grab + laser (ray) grab on the border. Laser: the grabbed point rides the ray (sideways, up / down)
+            // plus push / pull; near grab moves it freely. UprightPanelTransformer: never pitches or rolls, keeps facing you.
             QuickActionsAPI.AddGrabInteraction(root);
             QuickActionsAPI.AddRayGrabInteraction(root);
-            var depthOnly = root.AddComponent<RayDepthOnlyProvider>();
-            foreach (var ri in root.GetComponentsInChildren<RayInteractable>(true)) { ri.InjectOptionalMovementProvider(depthOnly); EditorUtility.SetDirty(ri); }
-            foreach (var dg in root.GetComponentsInChildren<DistanceGrabInteractable>(true)) { dg.InjectOptionalMovementProvider(depthOnly); EditorUtility.SetDirty(dg); }
+            var mover = root.AddComponent<RayPanelMoveProvider>();
+            foreach (var ri in root.GetComponentsInChildren<RayInteractable>(true)) { ri.InjectOptionalMovementProvider(mover); EditorUtility.SetDirty(ri); }
+            foreach (var dg in root.GetComponentsInChildren<DistanceGrabInteractable>(true)) { dg.InjectOptionalMovementProvider(mover); EditorUtility.SetDirty(dg); }
+            var upright = root.AddComponent<UprightPanelTransformer>();
             var grabbable = root.GetComponent<Grabbable>();
             if (grabbable)
             {
                 grabbable.InjectOptionalKinematicWhileSelected(true);     // hovers where released
                 grabbable.InjectOptionalThrowWhenUnselected(false);
+                SetProps(grabbable, ("_oneGrabTransformer", upright), ("_twoGrabTransformer", upright));
                 EditorUtility.SetDirty(grabbable);
             }
 
@@ -522,7 +626,7 @@ namespace Eosat.EditorTools
             float w = ScreenW * Px, h = ScreenH * Px;
             // Trigger where a screen's grab bar ends up: dropping the bar inside it snaps the screen to this slot.
             var col = go.AddComponent<BoxCollider>(); col.isTrigger = true;
-            col.center = new Vector3(0f, -h * 0.5f - 0.05f, 0f); col.size = new Vector3(0.55f, 0.28f, 0.45f);
+            col.center = new Vector3(0f, -h * 0.5f - 0.03f, 0f); col.size = new Vector3(0.28f, 0.20f, 0.16f);   // small: snaps only when dropped right there
             var snap = go.AddComponent<SnapInteractable>();
             snap.InjectAllSnapInteractable(rb);
             // Faint outline so you can see where the slots are.
@@ -715,23 +819,35 @@ namespace Eosat.EditorTools
         }
 
         // ---------------- Screen 3: Telemetry Data ----------------
-        static TabletUIController BuildTelemetryUI(Canvas canvas, TelemetryHub hub, TelemetryOverlay overlay, SatelliteDeployControl deploy)
+        static TabletUIController BuildTelemetryUI(Canvas canvas, TelemetryHub hub, TelemetryOverlay overlay, SatelliteDeployControl deploy,
+                                                   ReplayController replay, ControllerButtonCallouts callouts)
         {
             var root = (RectTransform)canvas.transform;
-            Txt(root, "Title", "<b>TELEMETRY DATA</b>", 44, TextAnchor.MiddleLeft, TextCol, 36, 22, 600, 60);
-            var box = Box(root, "Satellite Data", 30, 96, 540, 514); Img(box, BoxBg, false);
-            Txt(box, "Header", "<color=#4DC8FF>SATELLITE DATA</color>", 24, TextAnchor.MiddleLeft, TextCol, 22, 12, 480, 34);
-            var data = Txt(box, "Readout", "Waiting for telemetry...", 34, TextAnchor.UpperLeft, TextCol, 22, 60, 500, 440);
-            data.lineSpacing = 1.25f;
+            Txt(root, "Title", "<b>TELEMETRY DATA</b>", 44, TextAnchor.MiddleLeft, TextCol, 36, 18, 600, 60);
+            // Left: the readout is clipped to its box (RectMask2D + Truncate), so long frames never spill over the buttons.
+            var box = Box(root, "Satellite Data", 28, 88, 556, 644); Img(box, BoxBg, false);
+            box.gameObject.AddComponent<RectMask2D>();
+            Txt(box, "Header", "<color=#4DC8FF>SATELLITE DATA</color>", 24, TextAnchor.MiddleLeft, TextCol, 20, 10, 516, 34);
+            var data = Txt(box, "Readout", "Waiting for telemetry...", 21, TextAnchor.UpperLeft, TextCol, 20, 50, 516, 490);
+            data.lineSpacing = 1.10f; data.verticalOverflow = VerticalWrapMode.Truncate;
             var readout = canvas.gameObject.AddComponent<TelemetryReadoutUI>();
             readout.hub = hub; readout.dataText = data;
-            AntennaBar(box, 22, 430, 496, readout, deploy);
+            AntennaBar(box, 20, 556, 516, readout, deploy);
 
+            // Right column x 604, w 408: overlay, deploy (y 166 .. 438), MR / VR, Replay, Controls (ends y 698).
+            const float rx = 604, rw = 408;
             var ui = canvas.gameObject.AddComponent<TabletUIController>();
             ui.telemetry = overlay; ui.satellite = deploy;
-            ui.dataToggle = Row(root, "Row Data Overlay", "Data Overlay", 96, out ui.dataStatus, 590, 380, 84);
-            ui.simToggle = DeployButtons(root, deploy, 590, 192, 380, 66, 24, out ui.panelsStatus, out ui.antennaStatus);   // y 192 .. 506
-            ui.arVrToggle = Row(root, "Row MR / VR View", "MR / VR View", 532, out ui.arVrStatus, 590, 380, 84);
+            ui.dataToggle = Row(root, "Row Data Overlay", "Data Overlay", 88, out ui.dataStatus, rx, rw, 70);
+            ui.simToggle = DeployButtons(root, deploy, rx, 166, rw, 52, 22, out ui.panelsStatus, out ui.antennaStatus);
+            ui.arVrToggle = Row(root, "Row MR / VR View", "MR / VR View", 472, out ui.arVrStatus, rx, rw, 70);
+            var replayToggle = Row(root, "Row Replay", "Replay", 550, out _, rx, rw, 70);
+            UnityEventTools.AddPersistentListener(replayToggle.onValueChanged, replay.SetReplay);
+            replayToggle.gameObject.AddComponent<ReplayToggleSync>().replay = replay;
+            var controls = Row(root, "Row Controls", "Controls", 628, out var controlsStatus, rx, rw, 70);
+            controlsStatus.text = "on controllers";
+            controls.isOn = true;
+            if (callouts) UnityEventTools.AddPersistentListener(controls.onValueChanged, callouts.SetShown);
             return ui;
         }
 
@@ -765,8 +881,10 @@ namespace Eosat.EditorTools
             var rt = Box(root, name, x, y, w, h);
             var bg = Img(rt, BoxBg, true);
             var toggle = rt.gameObject.AddComponent<Toggle>();
-            Txt(rt, "Label", "<b>" + label + "</b>", 25, TextAnchor.MiddleLeft, TextCol, 20, 10, w - 120, 40);
-            status = Txt(rt, "Status", "", 20, TextAnchor.MiddleLeft, new Color(0.3f, 0.78f, 1f, 1f), 20, Mathf.Max(48f, h - 56f), w - 40, 40);
+            // Short rows (< 84 px): label on top, status on the bottom line, both inside the row.
+            bool shortRow = h < 84f;
+            Txt(rt, "Label", "<b>" + label + "</b>", 25, TextAnchor.MiddleLeft, TextCol, 20, shortRow ? 4 : 10, w - 120, shortRow ? 34 : 40);
+            status = Txt(rt, "Status", "", 20, TextAnchor.MiddleLeft, new Color(0.3f, 0.78f, 1f, 1f), 20, shortRow ? h - 34f : Mathf.Max(48f, h - 56f), w - 40, shortRow ? 30 : 40);
             var sw = Box(rt, "Switch", w - 100, 16, 80, 36); Img(sw, Idle, false);
             var on = Stretch(sw, "On"); var onImg = Img(on, Accent, false);
             toggle.targetGraphic = bg; toggle.graphic = onImg; toggle.isOn = false;
@@ -779,45 +897,47 @@ namespace Eosat.EditorTools
             for (int i = 0; i < items.Length; i++) p.GetArrayElementAtIndex(i).objectReferenceValue = items[i];
         }
 
-        // ---------------- VR: controls guide - centred pop-up toggled from the iPad ----------------
-        static Canvas BuildVrGuide(Transform centerEye, Transform trackingSpace, GameObject envVR)
+        // ---------------- VR: status HUD - glanceable, top-left of the view (wall-display parity) ----------------
+        static GameObject BuildVrStatusHud(Transform centerEye, Transform trackingSpace, GameObject envVR, TelemetryHub hub,
+                                           SpacecraftController vrSc, SatelliteDeployControl deploy)
         {
-            var cgo = new GameObject("VR Controls Guide (centred pop-up, iPad CONTROLS toggle)", typeof(RectTransform));
-            cgo.transform.SetParent(trackingSpace, false);                     // moves with the rig in the orbit view, not with the head
-            var place = cgo.AddComponent<ComfortPlacement>();                   // appears straight ahead each time it is opened
-            place.head = centerEye; place.distance = PopupDistance; place.up = -0.05f; place.follow = false;
-            place.onlyWhileActive = envVR;                                      // hidden in MR mode
+            var cgo = new GameObject("VR Status HUD (top-left of the view)", typeof(RectTransform));
+            cgo.transform.SetParent(trackingSpace, false);
+            var place = cgo.AddComponent<ComfortPlacement>();
+            place.head = centerEye; place.distance = 0.95f; place.right = -0.34f; place.up = 0.24f; place.follow = false;
+            place.onlyWhileActive = envVR;
             var rt = (RectTransform)cgo.transform;
-            var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace;
-            canvas.sortingOrder = 10;
+            var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace; canvas.sortingOrder = 8;
             var scaler = cgo.AddComponent<CanvasScaler>(); scaler.dynamicPixelsPerUnit = 2f;
-            rt.sizeDelta = new Vector2(760, 380); rt.localScale = Vector3.one * 0.0005f;    // 0.38 x 0.19 m at 0.8 m
-            Img(Stretch(rt, "Background"), new Color(0.05f, 0.06f, 0.08f, 0.92f), false);
-            Txt(rt, "Title", "<b>VR CONTROLS</b>", 34, TextAnchor.MiddleLeft, TextCol, 24, 10, 500, 46);
-            Txt(rt, "Guide",
-                "<color=#4DC8FF>LEFT STICK</color>   orbit the spacecraft - full 360°\n" +
-                "<color=#4DC8FF>RIGHT STICK</color>   up / down = zoom\n" +
-                "<color=#4DC8FF>A  /  X</color>   recentre  (on a panel: click)\n" +
-                "<color=#4DC8FF>B  /  Y</color>   switch MR tabletop / VR orbit\n" +
-                "<color=#4DC8FF>RAY ON A PANEL</color>   sticks move between buttons\n" +
-                "<color=#4DC8FF>LEFT WRIST</color>   iPad: deploy, viewpoints, axes, replay, this guide",
-                24, TextAnchor.UpperLeft, TextCol, 24, 60, 720, 310).lineSpacing = 1.25f;
-            return canvas;
+            rt.sizeDelta = new Vector2(640, 560); rt.localScale = Vector3.one * 0.00045f;       // 0.29 x 0.25 m at 0.95 m
+            Img(Stretch(rt, "Background"), new Color(0.04f, 0.05f, 0.07f, 0.78f), false);
+            cgo.AddComponent<RectMask2D>();
+            Txt(rt, "Title", "<b>EOSAT-1 STATUS</b>", 26, TextAnchor.MiddleLeft, TextCol, 18, 8, 600, 36);
+            var data = Txt(rt, "Readout", "Waiting for telemetry...", 20, TextAnchor.UpperLeft, TextCol, 18, 48, 604, 500);
+            data.lineSpacing = 1.06f; data.verticalOverflow = VerticalWrapMode.Truncate;
+            var readout = cgo.AddComponent<TelemetryReadoutUI>();
+            readout.hub = hub; readout.dataText = data; readout.spacecraft = vrSc; readout.deploy = deploy; readout.refreshHz = 4f;
+            return cgo;
         }
 
         // ---------------- VR: iPad on the left wrist ----------------
         const float IpadW = 1100f, IpadH = 820f, IpadPx = 0.0003f;          // 0.33 x 0.25 m
 
         static Canvas BuildWristIpad(Transform leftHand, TelemetryHub hub, SatelliteDeployControl deploy, OrbitalViewerLocomotion orbit,
-                                     SpacecraftController sc, ReplayController replay, AxesToggle axes, GameObject guide, out TabletUIController ui)
+                                     SpacecraftController sc, ReplayController replay, AxesToggle axes, GameObject statusHud,
+                                     ControllerButtonCallouts callouts, out TabletUIController ui)
         {
             var mount = new GameObject("Wrist iPad (VR, left wrist)");
             mount.transform.SetParent(leftHand, false);
+            // Unit-scale content root: the iPad canvas AND the docked guide / replay panels live here, so metre offsets work and
+            // WristTablet hides / shows them together when the wrist loses tracking (their own on / off state is kept).
+            var contentRoot = new GameObject("Content Root (iPad + docked panels)").transform;
+            contentRoot.SetParent(mount.transform, false);
             var cgo = new GameObject("Canvas", typeof(RectTransform));
-            cgo.transform.SetParent(mount.transform, false);
+            cgo.transform.SetParent(contentRoot, false);
             var wrist = mount.AddComponent<WristTablet>();
             SetProps(wrist, ("wristAnchor", leftHand), ("faceUser", true), ("liftAboveWrist", 0.15f), ("towardEyes", 0.03f));
-            var wso = new SerializedObject(wrist); SetArray(wso.FindProperty("content"), cgo); wso.ApplyModifiedPropertiesWithoutUndo();
+            var wso = new SerializedObject(wrist); SetArray(wso.FindProperty("content"), contentRoot.gameObject); wso.ApplyModifiedPropertiesWithoutUndo();
 
             var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace;
             var scaler = cgo.AddComponent<CanvasScaler>(); scaler.dynamicPixelsPerUnit = 2f;
@@ -831,9 +951,10 @@ namespace Eosat.EditorTools
             Txt(screen, "Title", "<b>EOSAT-1</b>", 36, TextAnchor.MiddleLeft, TextCol, 22, 8, 260, 50);
             LanguageRow(screen, 290, 6, 200, 52);
             var box = Box(screen, "Telemetry Data", 18, 66, 480, 700); Img(box, BoxBg, false);
-            var data = Txt(box, "Readout", "Waiting for telemetry...", 30, TextAnchor.UpperLeft, TextCol, 18, 14, 450, 480);
-            data.lineSpacing = 1.25f;
-            var readout = cgo.AddComponent<TelemetryReadoutUI>(); readout.hub = hub; readout.dataText = data;
+            box.gameObject.AddComponent<RectMask2D>();
+            var data = Txt(box, "Readout", "Waiting for telemetry...", 20, TextAnchor.UpperLeft, TextCol, 18, 14, 450, 480);
+            data.lineSpacing = 1.06f; data.verticalOverflow = VerticalWrapMode.Truncate;
+            var readout = cgo.AddComponent<TelemetryReadoutUI>(); readout.hub = hub; readout.dataText = data; readout.spacecraft = sc; readout.deploy = deploy;
             AntennaBar(box, 18, 512, 444, readout, deploy);
 
             // Right column
@@ -852,22 +973,30 @@ namespace Eosat.EditorTools
             for (int i = 0; i < 5; i++) vp.buttons[i] = Btn(screen, "Button View " + viewNames[i], viewNames[i], rx + i * (vw + 8), 326, vw, 62, Idle, 21);
             vp.status = Txt(screen, "View Status", "", 18, TextAnchor.MiddleLeft, Dim, rx, 390, rw, 26);
 
-            // Toggles: MR / VR, connections, axes, replay, controls guide
+            // Toggles (2 columns): MR / VR | Connections, Controls | Replay, Axes | Status HUD, then Camera Target full width.
             float tw = (rw - 10) / 2f;
             ui.arVrToggle = Row(screen, "Row MR / VR View", "MR / VR", 422, out ui.arVrStatus, rx, tw, 84);
             var connToggle = Row(screen, "Row Connections", "Connections", 422, out var connRowStatus, rx + tw + 10, tw, 84);
             connRowStatus.text = "source, address";
-            var axesToggle = Row(screen, "Row Axes", "Quaternion axes", 514, out var axesStatus, rx, tw, 84);
+            var controlsToggle = Row(screen, "Row Controls", "Controls", 514, out var controlsStatus, rx, tw, 84);
+            controlsStatus.text = "on controllers";
+            controlsToggle.isOn = true;
+            if (callouts) UnityEventTools.AddPersistentListener(controlsToggle.onValueChanged, callouts.SetShown);
+            var replayToggle = Row(screen, "Row Replay", "Replay", 514, out var replayStatus, rx + tw + 10, tw, 84);
+            replayStatus.text = "right of tablet";
+            UnityEventTools.AddPersistentListener(replayToggle.onValueChanged, replay.SetReplay);
+            replayToggle.gameObject.AddComponent<ReplayToggleSync>().replay = replay;
+            // VR Replay: docked to the RIGHT of the iPad, so it moves and hides with the wrist.
+            AddVrReplayView(contentRoot, replay, hub, deploy);
+            var axesToggle = Row(screen, "Row Axes", "Body axes", 606, out var axesStatus, rx, tw, 84);
             axesStatus.text = "shown by default";
             axesToggle.isOn = true;
             UnityEventTools.AddPersistentListener(axesToggle.onValueChanged, axes.SetVisible);
-            var replayToggle = Row(screen, "Row Replay", "Replay", 514, out var replayStatus, rx + tw + 10, tw, 84);
-            replayStatus.text = "pop-up window";
-            UnityEventTools.AddPersistentListener(replayToggle.onValueChanged, replay.SetReplay);
-            var guideToggle = Row(screen, "Row Controls Guide", "Controls", 606, out var guideStatus, rx, tw, 84);
-            guideStatus.text = "guide in front of you";
-            UnityEventTools.AddPersistentListener(guideToggle.onValueChanged, guide.SetActive);
-            var cam = Btn(screen, "Button Camera Target", "", rx + tw + 10, 606, tw, 84, new Color(0.2f, 0.55f, 1f, 1f), 20);
+            var hudToggle = Row(screen, "Row Status HUD", "Status HUD", 606, out var hudStatus, rx + tw + 10, tw, 84);
+            hudStatus.text = "top-left of view";
+            hudToggle.isOn = true;
+            UnityEventTools.AddPersistentListener(hudToggle.onValueChanged, statusHud.SetActive);
+            var cam = Btn(screen, "Button Camera Target", "", rx, 698, rw, 74, new Color(0.2f, 0.55f, 1f, 1f), 20);
             var t = cgo.AddComponent<OrbitTargetToggleUI>();
             t.orbit = orbit; t.button = cam; t.label = cam.GetComponentInChildren<Text>(); t.background = cam.GetComponent<Image>();
 
@@ -971,19 +1100,48 @@ namespace Eosat.EditorTools
             banner.deploy = deploy; banner.text = text;
         }
 
-        // ---------------- Replay: grabbable pop-up window (grab bar) with the raw data list + timeline ----------------
-        static ReplayController BuildReplayPanel(Transform centerEye, Transform trackingSpace, Transform systems, TelemetryHub hub,
-                                                 SatelliteDeployControl deploy, Material barMat)
+        // ---------------- Replay: fixed MR tabletop console + VR panel docked left of the wrist iPad ----------------
+        // One ReplayController drives both views; each view is visible only in its own mode.
+        static ReplayController BuildReplayPanel(Transform layout, Transform systems, TelemetryHub hub, SatelliteDeployControl deploy, out GameObject mrPanel)
         {
-            // Same window as the MR screens (grab bar, laser push / pull + tilt, direct grab moves it), but no layout slot.
-            // Lives in the rig's TrackingSpace so it stays with the user in the VR orbit view; opens straight ahead, slightly right.
-            var root = BuildScreen("Replay Window (grab bar)", trackingSpace, null, barMat, out var canvas, 760f, 1000f, 0.00048f);   // 0.36 x 0.48 m
-            var place = root.AddComponent<ComfortPlacement>();
-            place.head = centerEye; place.distance = PopupDistance; place.right = 0.12f; place.up = -0.06f; place.follow = false;
-            var cgo = canvas.gameObject;
-            canvas.sortingOrder = 12;
+            var ctrlGo = new GameObject("Replay Controller");
+            ctrlGo.transform.SetParent(systems, false);
+            var ctrl = ctrlGo.AddComponent<ReplayController>();
+            ctrl.hub = hub;
+            // MR: fixed console below-front of the globe's sight line, tilted up toward the operator (no grab, no pop-up).
+            var mr = BuildReplayView("Replay Console (MR tabletop, fixed)", layout, hub, deploy, ctrl, 0.00044f, out var view);
+            // Lectern spot: 0.45 m ahead, 0.42 m under the screen line, tilted 35 deg up; clear of the globe (centre 1.2 m ahead, r 0.42 m).
+            mr.transform.localPosition = new Vector3(0f, -0.42f, 0.45f);
+            mr.transform.localRotation = Quaternion.Euler(35f, 0f, 0f);
+            view.mrOnly = true;
+            ctrl.views = new[] { view };
+            mrPanel = mr;
+            return ctrl;
+        }
+
+        static void AddVrReplayView(Transform contentRoot, ReplayController ctrl, TelemetryHub hub, SatelliteDeployControl deploy)
+        {
+            float px = IpadH * IpadPx / 1000f;                                       // same height as the iPad
+            var vr = BuildReplayView("Replay (VR, docked right of the iPad)", contentRoot, hub, deploy, ctrl, px, out var view);
+            vr.transform.localPosition = new Vector3(IpadW * IpadPx * 0.5f + 0.01f + 760f * px * 0.5f, 0f, 0f);
+            vr.transform.localRotation = Quaternion.Euler(0f, -15f, 0f);
+            view.vrOnly = true;
+            var list = ctrl.views.ToList(); list.Add(view); ctrl.views = list.ToArray();
+            EditorUtility.SetDirty(ctrl);
+        }
+
+        static GameObject BuildReplayView(string name, Transform parent, TelemetryHub hub, SatelliteDeployControl deploy, ReplayController ctrl,
+                                          float px, out ReplayView view)
+        {
+            var cgo = new GameObject(name, typeof(RectTransform));
+            cgo.transform.SetParent(parent, false);
+            var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace; canvas.sortingOrder = 12;
+            var scaler = cgo.AddComponent<CanvasScaler>(); scaler.dynamicPixelsPerUnit = 2f;
+            cgo.AddComponent<GraphicRaycaster>();
             var rt = (RectTransform)cgo.transform;
-            Txt(rt, "Title", "<b>REPLAY</b>  <size=22><color=#9AA6B8>grab the bar to move, stick scrolls</color></size>", 36, TextAnchor.MiddleLeft, TextCol, 20, 8, 720, 52);
+            rt.sizeDelta = new Vector2(760f, 1000f); rt.localScale = Vector3.one * px;
+            Img(Stretch(rt, "Background"), PanelBg, true);
+            Txt(rt, "Title", "<b>REPLAY</b>  <size=22><color=#9AA6B8>scrub the session log, stick scrolls</color></size>", 36, TextAnchor.MiddleLeft, TextCol, 20, 8, 720, 52);
             var timeText = Txt(rt, "Time", "", 22, TextAnchor.MiddleLeft, new Color(1f, 0.75f, 0.3f), 20, 62, 720, 30);
 
             // Scrollable key / value list (DataTableUI with raw values + power fields + command log)
@@ -1025,17 +1183,13 @@ namespace Eosat.EditorTools
             var live = Btn(rt, "Button Live", "LIVE", 504, 906, 220, 70, new Color(0.15f, 0.6f, 0.3f, 1f), 28);
             QuickActionsAPI.AddRayCanvasInteraction(cgo);
             QuickActionsAPI.AddPokeCanvasInteraction(cgo);
-
-            var ctrlGo = new GameObject("Replay Controller");
-            ctrlGo.transform.SetParent(systems, false);
-            var ctrl = ctrlGo.AddComponent<ReplayController>();
-            ctrl.hub = hub; ctrl.panel = root; ctrl.timeline = sliderGo.GetComponent<Slider>(); ctrl.markerRow = markers;
-            ctrl.timeText = timeText; ctrl.playLabel = play.GetComponentInChildren<Text>();
             UnityEventTools.AddPersistentListener(play.onClick, ctrl.TogglePlay);
             UnityEventTools.AddPersistentListener(speed.onClick, ctrl.NextSpeed);
             UnityEventTools.AddPersistentListener(live.onClick, ctrl.GoLive);
-            root.SetActive(false);
-            return ctrl;
+            view = new ReplayView { panel = cgo, timeline = sliderGo.GetComponent<Slider>(), markerRow = markers, timeText = timeText,
+                                    playLabel = play.GetComponentInChildren<Text>(), speedLabel = speed.GetComponentInChildren<Text>() };
+            cgo.SetActive(false);
+            return cgo;
         }
 
         // ---------------- VR scene: translucent Earth, colour-coded ground track, Earth vector, axes toggle ----------------
@@ -1102,23 +1256,45 @@ namespace Eosat.EditorTools
                 if (t.name == "Body Axes" && !t.GetComponent<AxesToggle>()) t.gameObject.AddComponent<AxesToggle>();
         }
 
-        // ---------------- Controller tilt guide (right controller) ----------------
-        static void BuildControllerGuide(Transform rightHand, Transform head)
+        // ---------------- Controller button callouts (both controllers, both modes) ----------------
+        // Button spots / label offsets are controller-local metres for Quest Touch Plus (Quest 3); tune per headset in the Inspector.
+        static ControllerButtonCallouts BuildControllerCallouts(Transform leftHand, Transform rightHand, Transform head)
         {
-            if (!rightHand) { Debug.LogWarning("[EOSAT Combined] RightHandAnchor not found - no controller guide"); return; }
-            var go = new GameObject("Controller Guide (tilt down to show)");
-            go.transform.SetParent(rightHand, false);
-            go.AddComponent<CanvasGroup>();
-            var cgo = new GameObject("Canvas", typeof(RectTransform));
-            cgo.transform.SetParent(go.transform, false);
-            var canvas = cgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace;
-            var scaler = cgo.AddComponent<CanvasScaler>(); scaler.dynamicPixelsPerUnit = 2f;
-            var rt = (RectTransform)cgo.transform; rt.sizeDelta = new Vector2(640, 300); rt.localScale = Vector3.one * 0.00035f;   // 22 x 10.5 cm
-            Img(Stretch(rt, "Background"), new Color(0.05f, 0.06f, 0.08f, 0.9f), false);
-            var text = Txt(rt, "Guide", "", 26, TextAnchor.UpperLeft, TextCol, 22, 16, 600, 270);
-            text.lineSpacing = 1.2f;
-            var guide = go.AddComponent<ControllerAnnotationGuide>();
-            SetProps(guide, ("controller", rightHand), ("head", head), ("guideText", text));
+            ControllerButtonCallouts.CalloutDef D(string id, string hint, Vector3 at, Vector3 label, string mr, string vr, bool hideInVR = false) =>
+                new ControllerButtonCallouts.CalloutDef { id = id, anchorChildHint = hint, fallbackAnchorLocal = at, labelOffsetLocal = label,
+                                                          mrLabel = mr, vrLabel = vr, hideInVR = hideInVR };
+            const string trig = "Laser click UI · Drag panel border · Laser-spin globe";
+            const string grip = "Near-hand grab globe (spin) or panel border";
+            const string stickUi = "On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth";
+            var left = new[]
+            {
+                D("THUMBSTICK", "thumbstick", new Vector3(0.012f, 0.008f, 0.01f), new Vector3(-0.10f, 0.07f, 0.02f), stickUi, "Orbit target (full 360°)"),
+                D("Y", "button_y", new Vector3(-0.006f, 0.006f, 0.022f), new Vector3(-0.10f, 0.11f, 0.05f), "Switch MR tabletop / VR orbit", "Switch VR orbit / MR tabletop"),
+                D("X", "button_x", new Vector3(-0.012f, 0.004f, 0.008f), new Vector3(-0.12f, 0.03f, 0.03f), "Click highlighted UI button (when hovering a panel)", "Recenter view (on panel: click UI)"),
+                D("TRIGGER", "trigger", new Vector3(0.002f, -0.01f, 0.03f), new Vector3(-0.10f, -0.02f, 0.08f), trig, "Laser click on iPad / Replay / UI"),
+                D("GRIP", "grip", new Vector3(0.012f, -0.03f, -0.005f), new Vector3(-0.10f, -0.07f, 0.0f), grip, "", true),
+                D("LEFT WRIST", "", new Vector3(0f, -0.02f, -0.06f), new Vector3(-0.08f, -0.08f, -0.08f), "", "Look at left wrist for iPad"),
+            };
+            var right = new[]
+            {
+                D("THUMBSTICK", "thumbstick", new Vector3(-0.012f, 0.008f, 0.01f), new Vector3(0.10f, 0.07f, 0.02f), stickUi, "Zoom in / out (up / down)"),
+                D("B", "button_b", new Vector3(0.006f, 0.006f, 0.022f), new Vector3(0.10f, 0.11f, 0.05f), "Switch MR tabletop / VR orbit", "Switch VR orbit / MR tabletop"),
+                D("A", "button_a", new Vector3(0.012f, 0.004f, 0.008f), new Vector3(0.12f, 0.03f, 0.03f), "Click highlighted UI button (when hovering a panel)", "Recenter view (on panel: click UI)"),
+                D("TRIGGER", "trigger", new Vector3(-0.002f, -0.01f, 0.03f), new Vector3(0.10f, -0.02f, 0.08f), trig, "Laser click on iPad / Replay / UI"),
+                D("GRIP", "grip", new Vector3(-0.012f, -0.03f, -0.005f), new Vector3(0.10f, -0.07f, 0.0f), grip, "", true),
+            };
+            var lineMat = AssetDatabase.GetBuiltinExtraResource<Material>("Sprites-Default.mat");
+            ControllerButtonCallouts first = null;
+            foreach (var (hand, ctrl, defs) in new[] { (leftHand, OVRInput.Controller.LTouch, left), (rightHand, OVRInput.Controller.RTouch, right) })
+            {
+                if (!hand) { Debug.LogWarning("[EOSAT Combined] hand anchor missing - no controller callouts there"); continue; }
+                var go = new GameObject("Controller Button Callouts");
+                go.transform.SetParent(hand, false);
+                var c = go.AddComponent<ControllerButtonCallouts>();
+                c.controller = ctrl; c.head = head; c.callouts = defs; c.lineMaterial = lineMat; c.pillSprite = FillSprite;
+                if (!first) first = c;
+            }
+            return first;
         }
 
         // ---------------- Localization: LocalizedText on every Text no script writes to ----------------
@@ -1127,17 +1303,26 @@ namespace Eosat.EditorTools
             var written = new HashSet<Object>();
             foreach (var mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                if (!mb || mb is Graphic) continue;
+                if (!mb || mb is Graphic || mb is InputField) continue;
                 var it = new SerializedObject(mb).GetIterator();
                 while (it.Next(true))
-                    if (it.propertyType == SerializedPropertyType.ObjectReference && it.objectReferenceValue is Text t) written.Add(t);
+                    if (it.propertyType == SerializedPropertyType.ObjectReference && (it.objectReferenceValue is Text || it.objectReferenceValue is TextMesh))
+                        written.Add(it.objectReferenceValue);
             }
             int n = 0;
             foreach (var t in Object.FindObjectsByType<Text>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                if (written.Contains(t) || string.IsNullOrEmpty(t.text) || t.GetComponent<LocalizedText>()
-                    || t.GetComponentInParent<InputField>(true) || t.GetComponentInParent<Dropdown>(true)) continue;
+                if (written.Contains(t) || string.IsNullOrEmpty(t.text) || t.GetComponent<LocalizedText>() || t.GetComponentInParent<Dropdown>(true)) continue;
+                var field = t.GetComponentInParent<InputField>(true);
+                if (field && field.placeholder != t) continue;          // typed text stays as typed; placeholders are translated
                 t.gameObject.AddComponent<LocalizedText>();
+                n++;
+            }
+            // Static 3D labels (SUN, ECI axes...). Body-axis letters are rewritten live by RollAxisDisplay: leave those.
+            foreach (var tm in Object.FindObjectsByType<TextMesh>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (written.Contains(tm) || string.IsNullOrEmpty(tm.text) || tm.text.Trim().Length <= 1 || tm.GetComponent<LocalizedText>()) continue;
+                tm.gameObject.AddComponent<LocalizedText>();
                 n++;
             }
             return n;

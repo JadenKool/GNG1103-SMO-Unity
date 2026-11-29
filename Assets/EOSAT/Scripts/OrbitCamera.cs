@@ -85,7 +85,10 @@ namespace Eosat
             var kb = Keyboard.current;
             var mouse = Mouse.current;
 
-            if (kb != null)
+            // Not while a text field has focus (typing an address must never change the view).
+            var sel = UnityEngine.EventSystems.EventSystem.current ? UnityEngine.EventSystems.EventSystem.current.currentSelectedGameObject : null;
+            var field = sel ? sel.GetComponent<UnityEngine.UI.InputField>() : null;
+            if (kb != null && !(field && field.isFocused))
             {
                 if (kb.digit1Key.wasPressedThisFrame && target != spacecraft) ToggleTarget();
                 if (kb.digit2Key.wasPressedThisFrame && target != earth) ToggleTarget();

@@ -10,6 +10,10 @@ using UnityEngine;
 
 namespace Eosat.Meta
 {
+    // Runs after OrbitalViewerLocomotion (200) moves the rig and before Billboard (300): no 1-frame lag or jitter.
+    // Works in the parent's (TrackingSpace's) local space, so "up" is always the USER's up - even when the VR orbit rig
+    // is tilted, upside down over a pole, or following the satellite. World Vector3.up turned the banner sideways there.
+    [DefaultExecutionOrder(250)]
     public class ComfortPlacement : MonoBehaviour
     {
         public Transform head;
@@ -28,6 +32,8 @@ namespace Eosat.Meta
         Canvas[] canvases;
         bool gliding;
 
+        Transform Frame => transform.parent;
+
         void OnEnable()
         {
             canvases = GetComponentsInChildren<Canvas>(true);
@@ -35,22 +41,34 @@ namespace Eosat.Meta
             Snap();
         }
 
-        public void Snap() { if (head) { Target(out var p, out var r); transform.SetPositionAndRotation(p, r); } }
+        public void Snap()
+        {
+            if (!head) return;
+            Target(out var p, out var r);
+            transform.localPosition = p; transform.localRotation = r;
+        }
 
+        Vector3 PointToLocal(Vector3 w) => Frame ? Frame.InverseTransformPoint(w) : w;
+        Vector3 DirToLocal(Vector3 w) => Frame ? Frame.InverseTransformDirection(w) : w;
+
+        /// <summary>Target pose in the parent's local space (local +y = the user's up).</summary>
         void Target(out Vector3 pos, out Quaternion rot)
         {
+            Vector3 hp = PointToLocal(head.position);
             if (anchorAbove && anchorAbove.gameObject.activeInHierarchy)
             {
-                pos = anchorAbove.position + Vector3.up * aboveHeight;
+                pos = PointToLocal(anchorAbove.position) + Vector3.up * (aboveHeight / Mathf.Max(1e-4f, Frame ? Frame.lossyScale.y : 1f));
             }
             else
             {
-                Vector3 fwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
-                if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.ProjectOnPlane(head.up, Vector3.up);
+                Vector3 fwd = Vector3.ProjectOnPlane(DirToLocal(head.forward), Vector3.up);
+                if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.ProjectOnPlane(DirToLocal(head.up), Vector3.up);   // looking straight up / down
+                if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
                 fwd.Normalize();
-                pos = head.position + fwd * distance + Vector3.up * up + Vector3.Cross(Vector3.up, fwd) * right;
+                pos = hp + fwd * distance + Vector3.up * up + Vector3.Cross(Vector3.up, fwd) * right;
             }
-            rot = Quaternion.LookRotation(pos - head.position, Vector3.up);
+            Vector3 look = pos - hp;
+            rot = look.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(look, Vector3.up) : Quaternion.identity;
         }
 
         void LateUpdate()
@@ -60,11 +78,13 @@ namespace Eosat.Meta
             if (!follow || !head) return;
 
             Target(out var p, out var r);
-            float off = Vector3.Angle(transform.position - head.position, p - head.position);
+            Vector3 hp = PointToLocal(head.position);
+            float off = Vector3.Angle(transform.localPosition - hp, p - hp);
             if (off > followAngle) gliding = true;
             if (!gliding) return;
             float k = 1f - Mathf.Exp(-followSpeed * Time.unscaledDeltaTime);
-            transform.SetPositionAndRotation(Vector3.Lerp(transform.position, p, k), Quaternion.Slerp(transform.rotation, r, k));
+            transform.localPosition = Vector3.Lerp(transform.localPosition, p, k);
+            transform.localRotation = Quaternion.Slerp(transform.localRotation, r, k);
             if (off < 1.5f) gliding = false;
         }
     }

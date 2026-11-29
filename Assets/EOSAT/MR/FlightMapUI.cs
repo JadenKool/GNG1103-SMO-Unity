@@ -72,8 +72,8 @@ namespace Eosat.MR
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         static readonly Color ContactColor = new Color(0.3f, 0.85f, 1f, 0.95f), EclipseColor = new Color(0.55f, 0.6f, 0.75f, 0.9f);
 
-        void OnEnable() { if (hub) { hub.SourceChanged += OnSourceChanged; hub.Resynced += Repredict; } }
-        void OnDisable() { if (hub) { hub.SourceChanged -= OnSourceChanged; hub.Resynced -= Repredict; } }
+        void OnEnable() { LocalizationManager.LanguageChanged += Repredict; if (hub) { hub.SourceChanged += OnSourceChanged; hub.Resynced += Repredict; } }
+        void OnDisable() { LocalizationManager.LanguageChanged -= Repredict; if (hub) { hub.SourceChanged -= OnSourceChanged; hub.Resynced -= Repredict; } }
         void OnSourceChanged(DataSource _) { ClearTrack(); Repredict(); }
         void Repredict() => nextPredict = 0f;
 
@@ -240,7 +240,8 @@ namespace Eosat.MR
                 metText.text = s != null && s.hasMet && s.hasTime
                     ? "MET " + Met(s.metSeconds + (sc.DisplayUnix - s.unixTime))
                     : "MET --";
-            if (simChip) simChip.text = LocalizationManager.Tr(hub && hub.ReplayMode ? "Replay" : hub && hub.PredictionMode ? "Predicted" : "Sim time");
+            // Full freshness pill + source (same as every other screen), instead of a bare "Sim time" chip.
+            if (simChip) simChip.text = LocalizationManager.Tr(hub ? $"<color={hub.DisplayColorHex}><b>{hub.DisplayLabel}</b></color>  <color=#9AA6B8>{hub.ActiveSourceLabel}</color>" : "Sim time");
             if (rateChip) rateChip.text = LocalizationManager.Tr($"Training x{Mathf.Max(1f, sc.TimeRate):0}");
         }
 

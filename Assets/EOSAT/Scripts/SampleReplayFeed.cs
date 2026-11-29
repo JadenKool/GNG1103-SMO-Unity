@@ -74,6 +74,7 @@ namespace Eosat
             met = Mathf.Clamp(metSeconds, 0f, DurationSeconds);
             next = 0;
             while (next < mets.Count - 1 && mets[next + 1] <= met) next++;
+            if (hub) hub.NotifyResync();        // a jump, not motion: followers snap instead of sweeping across the orbit
         }
 
         void Update()
@@ -88,7 +89,7 @@ namespace Eosat
                 next++;
                 sent++;
             }
-            if (next >= lines.Count && loop) { met = 0f; next = 0; }
+            if (next >= lines.Count && loop) { met = 0f; next = 0; hub.NotifyResync(); }   // loop = jump back to the start: snap, no 3 s arc
         }
     }
 }

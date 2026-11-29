@@ -49,7 +49,10 @@ namespace Eosat.Meta
         [SerializeField] float tumbleLockDegPerSec = 10f;
         [Tooltip("Solar panel face normal in the spacecraft's local axes (Unity: x = body X, y = body Z / nadir, z = body Y). Default: zenith face.")]
         [SerializeField] Vector3 solarPanelNormalLocal = Vector3.down;
-        [SerializeField] Key desktopViewKey = Key.V;
+        [Tooltip("Side of the bus the deployed solar panel sticks out from (Unity local): +x = the big +X face.")]
+        [SerializeField] Vector3 solarPanelSideLocal = Vector3.right;
+        [Tooltip("Desktop key that cycles the viewpoints. Not V: V switches MR / VR (EnvironmentSwitcher).")]
+        [SerializeField] Key desktopViewKey = Key.N;
 
         [Header("References")]
         [Tooltip("Centre of the Earth.")]
@@ -75,10 +78,12 @@ namespace Eosat.Meta
         [SerializeField] float earthMaxRadius = 60f;
 
         [Header("Zoom - Follow Satellite (distance from the satellite)")]
-        [SerializeField] float satelliteStartRadius = 1.2f;
+        [SerializeField] float satelliteStartRadius = 2.4f;
         [SerializeField] float satelliteMinRadius = 0.25f;
-        [Tooltip("Keep below 2.3 so the automatic 'stay above ground' zoom is always smooth.")]
-        [SerializeField] float satelliteMaxRadius = 2.2f;
+        [Tooltip("Zoom-out limit around the satellite. Looking up from below, the stay-above-ground clamp slides the eyes in.")]
+        [SerializeField] float satelliteMaxRadius = 8f;
+        [Tooltip("Entering a fixed viewpoint widens the distance to at least this, so the whole spacecraft is framed.")]
+        [SerializeField] float fixedViewDefaultRadius = 2.8f;
         [Tooltip("Never let the eyes get closer than this to the Earth's surface (scene units). The satellite flies only 0.5 units up, so when the Earth is between you and it the view slides in along your line of sight instead of going underground.")]
         [SerializeField] float surfaceClearance = 0.08f;
 
@@ -121,9 +126,15 @@ namespace Eosat.Meta
             if (mode != ViewMode.Free && !satellite) return;
             if (mode != ViewMode.Free) SetTarget(Target.Satellite);
             if (mode == ViewMode.Free && Mode != ViewMode.Free) targetOrbit = Orbit;   // continue from where the fixed view was
+            if (mode != ViewMode.Free) targetRadius = Mathf.Clamp(Mathf.Max(targetRadius, fixedViewDefaultRadius), MinRadius, MaxRadius);
             Mode = mode;
             ViewModeChanged?.Invoke(mode);
         }
+
+        /// <summary>Spacecraft-local view direction of the NADIR / PANEL viewpoints (unit vector).</summary>
+        public static Vector3 BodyViewForward(ViewMode m) => m == ViewMode.BodyNadir
+            ? (Vector3.up * 0.95f + Vector3.forward * 0.31f).normalized
+            : (Vector3.up * 0.75f - Vector3.forward * 0.66f).normalized;
 
         // Rotation that looks from the eye toward the satellite for the fixed viewpoints.
         Quaternion FixedOrbit()
@@ -138,9 +149,15 @@ namespace Eosat.Meta
                     Vector3 sun = earth ? earth.SunDirUnity : Vector3.right;
                     fwd = earthCenter ? earthCenter.TransformDirection(sun) : sun; up = north; break;
                 case ViewMode.BodyNadir:
-                    fwd = satellite.rotation * Vector3.up; up = satellite.rotation * Vector3.forward; break;
+                    // From the zenith side, looking down the payload boresight (+Z body = local +y) at the Earth,
+                    // tipped ~15 deg cross-track so bus, payload arrow and Earth all show. Up = flight direction (+X).
+                    fwd = satellite.rotation * (Vector3.up + Vector3.forward * 0.27f).normalized;
+                    up = satellite.rotation * Vector3.right; break;
                 default:
-                    fwd = -(satellite.rotation * solarPanelNormalLocal); up = satellite.rotation * Vector3.forward; break;
+                    // Solar panel: oblique, from above the cells (cells face -solarPanelNormalLocal) and from the side
+                    // opposite the panel, so the panel and its deck edge are framed face-on - clearly not the nadir view.
+                    fwd = satellite.rotation * (-solarPanelNormalLocal + solarPanelSideLocal * 0.7f - Vector3.forward * 0.2f).normalized;
+                    up = satellite.rotation * Vector3.forward; break;
             }
             if (Vector3.Cross(fwd.normalized, up.normalized).sqrMagnitude < 1e-3f) up = satellite.rotation * Vector3.right;
             return Quaternion.LookRotation(fwd, up);
@@ -252,7 +269,7 @@ namespace Eosat.Meta
             float zoom = onUi ? 0f : DeadZone(new Vector2(0f, OVRInput.Get(OVRInput.Axis2D.SecondaryThumbstick, OVRInput.Controller.Touch).y)).y;
 
             var kb = Keyboard.current;
-            if (kb != null)
+            if (kb != null && !UiHoverNav.IsTextInputFocused())
             {
                 if (kb.rightArrowKey.isPressed) orbit.x += 1f;
                 if (kb.leftArrowKey.isPressed) orbit.x -= 1f;

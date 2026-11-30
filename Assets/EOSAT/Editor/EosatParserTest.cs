@@ -242,6 +242,9 @@ namespace Eosat.EditorTools
             var swSo = sw.Length == 1 ? new SerializedObject(sw[0]) : null;
             Check(swSo != null && swSo.FindProperty("waitForStartMenu").boolValue && swSo.FindProperty("mrPlacement").objectReferenceValue == leader,
                   "switcher waits for the Start Menu, places the Globe Anchor on first MR");
+            var floor = swSo != null ? swSo.FindProperty("mrFloorPlatform").objectReferenceValue as GameObject : null;
+            Check(floor && floor.name == "White Platform (MR floor)" && swSo.FindProperty("desktopPassthroughKey").intValue != (int)UnityEngine.InputSystem.Key.P,
+                  "passthrough toggle: MR floor wired (hidden over real room), desktop key is not P (panels)");
             var hud = Array.Find(All<Eosat.Meta.ComfortPlacement>(), p => p.name == "VR Status HUD (top-left of the view)");
             Check(hud && !hud.follow, "VR Status HUD stays put (follow off)");
 

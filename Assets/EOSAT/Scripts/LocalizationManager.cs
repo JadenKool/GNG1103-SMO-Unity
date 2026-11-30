@@ -149,6 +149,8 @@ namespace Eosat
             ["THUMBSTICK"] = "JOYSTICK",
             ["Laser click UI · Drag panel border · Laser-spin globe"] = "Clic laser sur l'interface · Glisser le bord d'un écran · Tourner le globe au laser",
             ["Near-hand grab globe (spin) or panel border"] = "Saisie de près : globe (rotation) ou bord d'un écran",
+            ["Click: Passthrough / Space · On UI: navigate / scroll · Dragging: push / pull"] =
+                "Clic : Transparence / Espace · Sur l'interface : naviguer / défiler · Déplacement : éloigner / rapprocher",
             ["On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth"] =
                 "Sur l'interface : naviguer / modifier l'IP / défiler le rejeu · En déplaçant un écran : haut / bas = éloigner / rapprocher",
             ["Click highlighted UI button (when hovering a panel)"] = "Cliquer le bouton en surbrillance (en visant un écran)",

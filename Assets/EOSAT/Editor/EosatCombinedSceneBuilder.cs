@@ -498,6 +498,7 @@ namespace Eosat.EditorTools
             // No skybox in VR: the procedural one drew its own sun disc (the "second sun") and a grey horizon. Space is black.
             sso.FindProperty("vrSkybox").objectReferenceValue = null;
             sso.FindProperty("mrSkybox").objectReferenceValue = EosatSpaceBackground.EnsureMaterial(out _);   // star field instead of grey when there is no passthrough
+            sso.FindProperty("mrFloorPlatform").objectReferenceValue = platform;                              // auto-hidden while real-room passthrough is live
             // VR: wrist iPad only (the guide is shown from the iPad toggle and hides itself in MR). MR: the floating screens.
             SetArray(sso.FindProperty("vrOnlyObjects"), ipadMount, statusHud);
             SetArray(sso.FindProperty("mrOnlyObjects"), s0, s1, s2, s3, mrReplayPanel);
@@ -1392,7 +1393,7 @@ namespace Eosat.EditorTools
                                                           mrLabel = mr, vrLabel = vr, hideInVR = hideInVR };
             const string trig = "Click UI / Drag Border or Globe Ring / Spin Globe";
             const string grip = "Near-hand grab globe (spin) or panel border";
-            const string stickUi = "On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth";
+            const string stickUi = "Click: Passthrough / Space · On UI: navigate / scroll · Dragging: push / pull";
             var left = new[]
             {
                 D("THUMBSTICK", "thumbstick", new Vector3(0.012f, 0.008f, 0.01f), new Vector3(-0.10f, 0.07f, 0.02f), stickUi, "Orbit target (full 360°)"),

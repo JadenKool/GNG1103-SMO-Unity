@@ -47,16 +47,24 @@ namespace Eosat.Meta
         [SerializeField] Color noPassthroughBackground = new Color(0.30f, 0.30f, 0.32f, 1f);
         [Tooltip("Star-field sky for MR when there is no camera feed (replaces the grey). Made by EOSAT > Space Background for MR Tabletop.")]
         [SerializeField] Material mrSkybox;
-        [Tooltip("Also show the space sky in MR when passthrough IS running (hides the real room).")]
+        [Tooltip("Also show the space sky in MR when passthrough IS running (hides the real room). Toggled in MR by clicking either thumbstick.")]
         [SerializeField] bool mrSpaceEvenWithPassthrough;
+        [Tooltip("MR floor platform (hidden automatically when real-room passthrough is visible so it does not cover your floor).")]
+        [SerializeField] GameObject mrFloorPlatform;
 
         [Header("Input")]
-        [Tooltip("B on the right controller.")]
+        [Tooltip("B on the right controller (switches MR Tabletop <-> VR Orbit).")]
         [SerializeField] OVRInput.Button switchButton = OVRInput.Button.Two;
-        [Tooltip("Y on the left controller.")]
+        [Tooltip("Y on the left controller (switches MR Tabletop <-> VR Orbit).")]
         [SerializeField] OVRInput.Button alternateButton = OVRInput.Button.Four;
+        [Tooltip("Left thumbstick click: toggle Passthrough (real room) vs Space backdrop in MR Tabletop.")]
+        [SerializeField] OVRInput.Button passthroughToggleButton = OVRInput.Button.PrimaryThumbstick;
+        [Tooltip("Right thumbstick click: toggle Passthrough (real room) vs Space backdrop in MR Tabletop.")]
+        [SerializeField] OVRInput.Button passthroughAlternateButton = OVRInput.Button.SecondaryThumbstick;
         [SerializeField] OVRInput.Controller controllers = OVRInput.Controller.Touch;
         [SerializeField] Key desktopKey = Key.V;
+        [Tooltip("Not P: SimulatedSpacecraft uses P to deploy / stow the panels.")]
+        [SerializeField] Key desktopPassthroughKey = Key.O;
         [SerializeField] float cooldownSeconds = 0.6f;
 
         [Header("Transition")]
@@ -81,11 +89,15 @@ namespace Eosat.Meta
         public Mode Current { get; private set; }
         public bool IsMR => Current == Mode.MR;
         public bool PassthroughRunning => UnityEngine.XR.XRSettings.isDeviceActive && OVRManager.IsInsightPassthroughInitialized();
+        /// <summary>True when MR mode is currently displaying real-room passthrough (not the space starfield).</summary>
+        public bool PassthroughActive => Current == Mode.MR && PassthroughRunning && !mrSpaceEvenWithPassthrough;
         public static event Action<Mode> ModeChanged;
+        public static event Action<bool> PassthroughChanged;
         public static EnvironmentSwitcher Instance { get; private set; }
 
         static readonly Color Transparent = new Color(0f, 0f, 0f, 0f);
         float lastSwitch = -10f;
+        float lastPassthroughToggle = -10f;
         bool busy, started;
         Renderer fadeQuad;
         Material fadeMat;
@@ -99,6 +111,11 @@ namespace Eosat.Meta
                 if (rig) centerEyeCamera = rig.centerEyeAnchor.GetComponent<Camera>();
             }
             if (!passthroughLayer) passthroughLayer = FindAnyObjectByType<OVRPassthroughLayer>(FindObjectsInactive.Include);
+            if (!mrFloorPlatform && environmentMR)
+            {
+                var fp = environmentMR.transform.Find("White Platform (MR floor)");
+                if (fp) mrFloorPlatform = fp.gameObject;
+            }
             if (!orbitalLocomotion) orbitalLocomotion = FindAnyObjectByType<OrbitalViewerLocomotion>(FindObjectsInactive.Include);
             if (!tabletopZoom) tabletopZoom = FindAnyObjectByType<TabletopZoom>(FindObjectsInactive.Include);
 
@@ -163,6 +180,33 @@ namespace Eosat.Meta
             var kb = Keyboard.current;
             if (kb != null && !UiHoverNav.IsTextInputFocused() && kb[desktopKey].wasPressedThisFrame) pressed = true;
             if (pressed && ReadyToSwitch) Switch();
+
+            // Thumbstick click (left or right) toggles Passthrough (real room) <-> Space starfield while in MR mode.
+            // Not while the Start Menu is open; ignore stick clicks while a stick is tilted (zoom / push-pull / UI nav press it by accident).
+            if (Current == Mode.MR && ReadyToSwitch && !busy)
+            {
+                bool tilted = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, controllers).magnitude > 0.5f
+                           || OVRInput.Get(OVRInput.Axis2D.SecondaryThumbstick, controllers).magnitude > 0.5f;
+                bool ptPressed = !tilted && (OVRInput.GetDown(passthroughToggleButton, controllers) || OVRInput.GetDown(passthroughAlternateButton, controllers));
+                if (kb != null && !UiHoverNav.IsTextInputFocused() && kb[desktopPassthroughKey].wasPressedThisFrame) ptPressed = true;
+                if (ptPressed && Time.unscaledTime - lastPassthroughToggle >= cooldownSeconds)
+                {
+                    lastPassthroughToggle = Time.unscaledTime;
+                    TogglePassthrough();
+                }
+            }
+        }
+
+        /// <summary>Toggle MR background between real-room Passthrough and the space starfield.</summary>
+        public void TogglePassthrough() => SetPassthrough(mrSpaceEvenWithPassthrough);
+
+        /// <summary>Enable (true = real room when available) or disable (false = space starfield) MR passthrough.</summary>
+        public void SetPassthrough(bool on)
+        {
+            mrSpaceEvenWithPassthrough = !on;
+            if (Current == Mode.MR) ApplyMrBackground();
+            Debug.Log("[EnvironmentSwitcher] MR passthrough toggled: " + (PassthroughActive ? "ON (real room)" : "OFF (space backdrop)"));
+            PassthroughChanged?.Invoke(PassthroughActive);
         }
 
         /// <summary>Flip VR <-> MR. Public so a tablet button can call it.</summary>
@@ -276,7 +320,15 @@ namespace Eosat.Meta
         void ApplyMrBackground()
         {
             mrSpaceApplied = MrSpace;
-            if (passthroughLayer) passthroughLayer.hidden = mrSpaceApplied && PassthroughRunning;
+            bool showPassthrough = !mrSpaceApplied && PassthroughRunning;
+            if (passthroughLayer)
+            {
+                if (showPassthrough && !passthroughLayer.enabled) passthroughLayer.enabled = true;
+                passthroughLayer.hidden = !showPassthrough;
+            }
+            // Hide the opaque white floor disc while real-room passthrough is active so it does not cover the real floor.
+            if (mrFloorPlatform && environmentMR && environmentMR.activeInHierarchy)
+                mrFloorPlatform.SetActive(!showPassthrough);
             if (!centerEyeCamera) return;
             if (mrSpaceApplied)
             {
@@ -286,7 +338,7 @@ namespace Eosat.Meta
             else
             {
                 centerEyeCamera.clearFlags = CameraClearFlags.SolidColor;
-                centerEyeCamera.backgroundColor = PassthroughRunning ? Transparent : noPassthroughBackground;
+                centerEyeCamera.backgroundColor = showPassthrough ? Transparent : noPassthroughBackground;
                 RenderSettings.skybox = null;               // a skybox would paint over the passthrough
             }
         }

@@ -35,12 +35,14 @@ namespace Eosat.Meta
         public Font font;
         [Tooltip("Controls toggles (wrist iPad + MR Telemetry Data) kept in step with the shown state.")]
         public Toggle[] toggles = new Toggle[0];
-        public float pixelSize = 0.00035f, maxLabelWidthPx = 380f;
-        public int fontSize = 24;
+        public float pixelSize = 0.0003f, maxLabelWidthPx = 280f;
+        public int fontSize = 22;
         public Color pillColor = new Color(0x14 / 255f, 0x16 / 255f, 0x1A / 255f, 0.92f), lineColor = new Color(1f, 1f, 1f, 0.7f);
 
         /// <summary>Shared by both controllers: the Controls toggle shows / hides every callout.</summary>
         public static bool Shown { get; private set; } = true;
+        [Tooltip("VR Orbit: hide the 3D pills (they covered the wrist iPad); the docked VR Controls Guide shows the same bindings.")]
+        public bool hideInVrMode = true;
         public static event Action<bool> ShownChanged;
 
         /// <summary>For the Controls toggles (persistent listener): shows / hides the callouts on both controllers.</summary>
@@ -102,7 +104,7 @@ namespace Eosat.Meta
             it.label = lgo.transform;
             it.label.SetParent(root, false);
             it.label.localPosition = d.labelOffsetLocal;
-            var canvas = lgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace; canvas.sortingOrder = 30;
+            var canvas = lgo.AddComponent<Canvas>(); canvas.renderMode = RenderMode.WorldSpace; canvas.sortingOrder = 40;
             lgo.AddComponent<CanvasScaler>().dynamicPixelsPerUnit = 3f;
             var crt = (RectTransform)lgo.transform; crt.localScale = Vector3.one * pixelSize;
 
@@ -137,7 +139,7 @@ namespace Eosat.Meta
         {
             if (!root) return;
             bool tracked = UnityEngine.XR.XRSettings.isDeviceActive && OVRInput.GetControllerPositionTracked(controller);
-            bool show = Shown && tracked && head;
+            bool show = Shown && tracked && head && !(hideInVrMode && IsVR);   // VR: VrControlsLegend above the iPad instead
             if (root.gameObject.activeSelf != show) root.gameObject.SetActive(show);
             if (!show) return;
 

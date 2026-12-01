@@ -155,6 +155,66 @@ Passes and eclipses come from `OrbitPredictor`: circular propagation of the obse
 - **X-ray**: a 2.8 cm yellow dot on the MR satellite and a ghost orbit line show through the Earth when they are behind it (`EOSAT/OccludedOverlay`, ZTest Greater). The MR Earth must stay opaque so it writes depth.
 - **VR Status HUD**: it no longer follows the head.
 
+## Nov 30 update (Pass 4: globe laser spin, recenter, replay, iPad, callouts)
+
+- **Globe laser spin**: the laser grab now starts at the Earth's centre (`RayGlobeSpinProvider`), so `RotateInPlaceTransformer` spins the Earth by the sideways sweep of the laser across your view (240°/m, so a 25 cm sweep turns it 60°). A near-hand grab on the surface still turns the grabbed point. The globe never moves while spinning.
+- **Start Menu**: it waits until your head is steady before placing itself, keeps eye height between 1.05 and 1.75 m, re-centres when the headset is put back on, and has a **RECENTER** button.
+- **RECENTER VIEW** (MR Telemetry screen and VR iPad): MR re-places the globe and screens in front of you; VR resets the orbit camera. Both also re-snap the HUD and the command banner (`EnvironmentSwitcher.RecenterCurrentView`).
+- **Replay**: pause freezes the satellite exactly (no prediction drift), the slider no longer creeps while paused, and scrubbing interpolates between logged samples (`TelemetrySample.Lerp`).
+- **VR iPad**: rigidly mounted to the left controller with light smoothing (Face User off). Replay takes over the iPad's main spot (large 1100×820 layout) while the normal iPad slides to the right (`IpadReplaySlideLayout`). FRANÇAIS and Connections fit on one line.
+- **Controller callouts**: short labels on a wider fan (≥ 7 cm apart, max 24 characters), smaller text (22 px, 0.3 mm/px), drawn above other UI.
+- Physical headset checks: NOT TESTED (requires physical headset).
+
+## Nov 30 update (Pass 5: Flight Map fit, iPad above the controller ring, VR controls guide, no status HUD)
+
+- **Flight Map left column**: rebalanced (Time / Next passes / Link / Budgets, 10 px gaps). One pass-table header only. LINK shows all 4 lines (headline 32 pt). BUDGETS is one item per line and ends above the SoC bar. All three boxes clip (`RectMask2D`).
+- **VR iPad**: mounted 20 cm above and 9 cm ahead of the left controller, tilted 36°, so the Quest 2 tracking ring no longer covers the bottom rows.
+- **VR controls**: in VR the 3D controller pills are hidden (`ControllerButtonCallouts.hideInVrMode`). A display-only **VR Controls Guide** strip sits 1.6 cm above the iPad (`VrControlsLegend`) and follows the same Controls toggle. Left stick orbits, right stick zooms (matches `OrbitalViewerLocomotion`). MR keeps the 3D callouts.
+- **VR Status HUD removed** (the iPad already shows the readout); the iPad Body axes row is full width.
+- Physical headset checks: NOT TESTED (requires physical headset).
+
+## Nov 30 update (Pass 6: "Switch Scene" naming, higher spawn)
+
+- **Switch Scene**: the MR / VR toggles, the B / Y callouts and the VR Controls Guide now say **Switch Scene** (FR "Changer de scène"). The Start Menu buttons read **TABLETOP SCENE** / **ORBIT SCENE**. Status lines: "TABLETOP SCENE | ..." / "ORBIT SCENE | L stick orbit, R stick zoom". A thumbstick click is still **Passthrough**.
+- **Spawn height**: the globe sits 12 cm below eye level (was 28), the screens at eye level (was 14 cm below), the Start Menu 4 cm above the gaze. Eye-height clamp is 0.95 to 1.80 m; the Start Menu band is 1.15 to 1.85 m.
+- Narrow iPad toggle labels shrink (22 down to 16 px) instead of wrapping.
+- Physical headset checks: NOT TESTED (requires physical headset).
+
+## Dec 1 update (Pass 7: ICD Issue 2, power meter, readability)
+
+**Protocol (EOSAT1_VR_kit, ICD smo-vr/1 Issue 2).** One address drives all three channels:
+
+| Channel | Content | TCP | WebSocket (local) | Cloud |
+|---|---|---|---|---|
+| 1 | state (+ 1 Hz status from the headset) | 8100 | 8101 `/vr` | `wss://ops.c2o.live/vr` |
+| 2 | state + power block | 8102 | 8103 `/vr` | `wss://ops.c2o.live/vr/power` |
+| 3 | deploy requests / replies | 8104 | 8105 `/vr/requests` | `wss://ops.c2o.live/vr/requests` |
+
+- Address field accepts ports 8100 / 8102 (TCP), 8101 / 8103 (WS) or 443 (wss). Main stream on 8102 = no extra power client.
+- Requests: `{"type":"request","request":"deploy_antenna","team":"T13"}`. Replies on the banner: PENDING (R1) amber, SENT green, DECLINED: note red, REJECTED: reason amber, EXPIRED grey. The model only moves when telemetry shows the deployment.
+- Status heartbeat (§7): 1 Hz on channel 1, bits 1 RX_OK, 2 PARSE_OK, 4 RENDERING, 8 DATA_FRESH, 16 DEPLOY_SHOWN, 32 FRAMERATE_OK; state OK when bits 0-3 are all set.
+- Solar wings stay fixed flaps (0-90° from `deploy.wing_*.fraction`); `sada_angle_deg` is never used.
+- Local replay reads `StreamingAssets/sample_vr_power.ndjson` (falls back to `sample_vr_frames.ndjson`).
+
+**Power meter** (VR iPad + MR Telemetry Data, above the antenna bar): "BATT 95%  +4.2 W CHG" (green charging, amber / red discharging), SoC bar (green ≥ 50 %, amber 25-49 %, red < 25 %), "GEN · USE · BUS · °C" and "WINGS A · B" with LOAD SHED S{n} / STR A/B OFF badges; "POWER  NO STREAM" after 15 s. Flight Map budgets and the Data Table show the same values.
+
+**Readability:** screens 0.82 mm/px (map 0.62, telemetry 0.76) on a 1.48 m arc; iPad 0.35 mm/px mounted 22 cm above the controller; text 20 px minimum, best fit on buttons, toggles and status lines; short iPad subtitles; Follow Satellite button #C25E00. All new strings have French.
+
+- Physical headset checks: NOT TESTED (requires physical headset).
+
+## Dec 1 update (Pass 8: replay stability, orbit direction, one address, TCP only)
+
+**TCP only.** WebSocket and the ops server are gone (client, buttons, `/vr`). Sources: SIMULATION or TCP: state 8100 (or 8102), power 8102, requests 8104, all on one IP. The address field takes `192.168.1.20`, `:8100` / `:8102` or `tcp://`; `ws://` / `wss://` are refused. Start Menu: SIMULATION or LIVE TCP.
+
+- **New source / new address = new session:** the hub leaves Replay, clears the log, buffer and freshness state, then fires `SessionReset` and `Resynced`. The model, trails, ground track and Flight Map wait for the new first frame and snap to it, so there's no 3 s glide across the orbit and old 2026-08-20 frames don't mix with live ones.
+- **No crazy Earth spin:** `TelemetrySample.Lerp` never blends across a time jump > 120 s, time going backwards (loop wrap), a missing timestamp or > 45° of orbit. Replay snaps there instead.
+- **Replay slider:** the thumb belongs to the laser while dragging. Play pauses its advance and resumes from the dropped spot. One full resync on release. The 24 h Flight Map prediction and the VR ground track wait for 0.2 s of rest and redraw when the replayed clock moves > 90 s.
+- **Flight direction:** the orbit pole and rate (per sim second) come from `vel_eci` on every frame (first frame, Replay and live), else from the last 2 frames < 120 s apart. A map jump > 25° restarts the past track (no backwards dots).
+- **VR comfort:** in Follow Satellite, a new source blinks the view, and any satellite jump > 0.5 units re-frames the camera on the space side instead of carrying the player across space.
+- **One address everywhere:** the MR Connection screen and the iPad Connections panel share the typed address as you type, and SET IP / 127.0.0.1 / CLEAR update both.
+
+- Physical headset checks: NOT TESTED (requires physical headset).
+
 ## Credits
 - Earth day and night textures: NASA Blue Marble / Earth at Night derived maps, via the three.js examples repository (MIT).
 - Code drafted with Claude (Anthropic) AI assistance. Cite per course policy.

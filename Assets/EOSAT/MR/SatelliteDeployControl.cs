@@ -5,15 +5,26 @@ using UnityEngine.Events;
 namespace Eosat.MR
 {
     public enum DeployCommand { PanelA, PanelB, PanelsAB, Antenna }
+    /// <summary>Channel-3 request life cycle (ICD §7a). NotSent = the requests link was down.</summary>
+    public enum RequestState { Pending, Sent, Declined, Expired, Rejected, NotSent }
 
-    /// <summary>A deploy command waiting for the Flight Commander, then for telemetry to show it happened.</summary>
+    /// <summary>A deploy request waiting for the flight director, then for telemetry to show it happened.</summary>
     public class PendingCommand
     {
         public DeployCommand command;
         public float queuedAt;
-        public bool sentOn8104;
+        /// <summary>The request left on channel 3 (false = link down).</summary>
+        public bool sent;
+        /// <summary>MCS request id from request_ack ("R3"); null until acknowledged.</summary>
+        public string id;
+        public RequestState state;
+        /// <summary>Flight director's note (DECLINED) or the rejection reason (REJECTED).</summary>
+        public string note;
+        /// <summary>Time a final answer (DECLINED / EXPIRED / REJECTED / not sent) arrived; -1 = still open.</summary>
+        public float resolvedAt = -1f;
         public bool verified;
         public float verifiedAt;
+        public string Request => SatelliteDeployControl.RequestName(command);
         public string Label => command switch
         {
             DeployCommand.PanelA => "DEPLOY PANEL A",
@@ -24,8 +35,8 @@ namespace Eosat.MR
     }
 
     /// <summary>
-    /// The satellite model's deployables follow telemetry ONLY. Deploy buttons do not move anything: they queue a
-    /// command to the Flight Commander (sent on 8104) and a banner says so. When telemetry shows the deployment has
+    /// The satellite model's deployables follow telemetry ONLY. Deploy buttons do not move anything: they send an ICD §7a
+    /// request on channel 3; the banner shows the flight director's answer. When telemetry shows the deployment has
     /// started (Panel A / B fraction rising, antenna DEPLOYED) the command is marked executed and the model follows.
     /// Also flags a panel stuck at a partial angle and a jammed antenna (blue replay markers via LogAnomaly).
     /// </summary>
@@ -45,6 +56,8 @@ namespace Eosat.MR
         public float stuckAfterSeconds = 10f;
         [Tooltip("Executed commands stay on the banner this long.")]
         public float executedBannerSeconds = 6f;
+        [Tooltip("DECLINED / REJECTED / EXPIRED / not-sent lines stay on the banner this long (time to read the note).")]
+        public float resolvedBannerSeconds = 12f;
 
         public UnityEvent<bool> onAntennaStateChanged;
         public UnityEvent<bool> onPanelsStateChanged;
@@ -63,8 +76,10 @@ namespace Eosat.MR
             deployables && deployables.Antenna == AntennaState.Jammed ? "<color=#FF6A6A>JAMMED</color>" : AntennaDeployed ? "DEPLOYED" : "STOWED";
         public string PanelAStatus => PanelText(deployables ? deployables.WingPyFraction : 0f, PanelAStuck);
         public string PanelBStatus => PanelText(deployables ? deployables.WingMyFraction : 0f, PanelBStuck);
-        public string PanelsStatus => deployables && deployables.singlePanel ? PanelAStatus
-            : $"A {PanelText(deployables ? deployables.WingPyFraction : 0f, PanelAStuck)}   B {PanelText(deployables ? deployables.WingMyFraction : 0f, PanelBStuck)}";
+        /// <summary>Short form for the readouts: "A 90° · B 90°" (red STUCK when a wing stalls). Wings are fixed flaps 0-90° (ICD §6b).</summary>
+        public string PanelsStatus => deployables && deployables.singlePanel ? Angle(deployables.WingPyFraction, PanelAStuck)
+            : $"A {Angle(deployables ? deployables.WingPyFraction : 0f, PanelAStuck)} · B {Angle(deployables ? deployables.WingMyFraction : 0f, PanelBStuck)}";
+        static string Angle(float f, bool stuck) => $"{Mathf.Clamp01(f) * 90f:0}°" + (stuck ? " <color=#FF6A6A>STUCK</color>" : "");
 
         /// <summary>Local preview: deploy buttons animate the model at once; nothing is sent, telemetry deploy states are ignored.</summary>
         public bool SimulationMode { get; private set; }
@@ -96,9 +111,51 @@ namespace Eosat.MR
         void OnEnable()
         {
             if (!hub) hub = FindAnyObjectByType<TelemetryHub>();   // unwired hub = deployables never follow the data
-            if (hub) hub.SampleReceived += OnSample;
+            if (hub) { hub.SampleReceived += OnSample; hub.RequestReplyReceived += OnReply; }
         }
-        void OnDisable() { if (hub) hub.SampleReceived -= OnSample; }
+        void OnDisable() { if (hub) { hub.SampleReceived -= OnSample; hub.RequestReplyReceived -= OnReply; } }
+
+        void OnReply(RequestReply r) => ApplyReply(commands, r, Time.time);
+
+        /// <summary>
+        /// Flight director feedback (ICD §7a). request_ack gives the newest unacknowledged matching request its id;
+        /// request_update (by id) = SENT / DECLINED + note / EXPIRED; request_rejected = REJECTED + reason.
+        /// Returns the command it changed (null if none matched).
+        /// </summary>
+        public static PendingCommand ApplyReply(List<PendingCommand> list, RequestReply r, float now)
+        {
+            if (r == null) return null;
+            PendingCommand NewestUnacked(bool anyRequest) =>
+                list.FindLast(c => c.sent && c.id == null && c.state == RequestState.Pending && (anyRequest || c.Request == r.request));
+            switch (r.type)
+            {
+                case "request_ack":
+                {
+                    var c = NewestUnacked(false);
+                    if (c != null) c.id = r.id;
+                    return c;
+                }
+                case "request_update":
+                {
+                    var c = list.FindLast(x => x.id != null && x.id == r.id);
+                    if (c == null) return null;
+                    switch ((r.state ?? "").ToUpperInvariant())
+                    {
+                        case "SENT": c.state = RequestState.Sent; c.note = r.note; break;
+                        case "DECLINED": c.state = RequestState.Declined; c.note = r.note; c.resolvedAt = now; break;
+                        case "EXPIRED": c.state = RequestState.Expired; c.resolvedAt = now; break;
+                    }
+                    return c;
+                }
+                case "request_rejected":
+                {
+                    var c = (string.IsNullOrEmpty(r.request) ? null : NewestUnacked(false)) ?? NewestUnacked(true);
+                    if (c != null) { c.state = RequestState.Rejected; c.note = r.reason; c.resolvedAt = now; }
+                    return c;
+                }
+            }
+            return null;
+        }
 
         void Start()
         {
@@ -185,7 +242,8 @@ namespace Eosat.MR
 
         void Update()
         {
-            commands.RemoveAll(c => c.verified && Time.time - c.verifiedAt > executedBannerSeconds);
+            commands.RemoveAll(c => (c.verified && Time.time - c.verifiedAt > executedBannerSeconds)
+                                    || (!c.verified && c.resolvedAt >= 0f && Time.time - c.resolvedAt > resolvedBannerSeconds));
         }
 
         // ---------------- Commands (UI buttons) ----------------
@@ -194,20 +252,25 @@ namespace Eosat.MR
         public void DeployPanelsAB() => Request(DeployCommand.PanelsAB);
         public void DeployAntenna() => Request(DeployCommand.Antenna);
 
-        /// <summary>Queue a command to the Flight Commander. The 3D model does not change here.</summary>
+        /// <summary>ICD §7a request names. Panel A = wing_py (the headset's +Y wing), Panel B = wing_my.</summary>
+        public static string RequestName(DeployCommand command) => command switch
+        {
+            DeployCommand.PanelA => "deploy_wing_py",
+            DeployCommand.PanelB => "deploy_wing_my",
+            DeployCommand.PanelsAB => "deploy_both_wings",
+            _ => "deploy_antenna"
+        };
+
+        /// <summary>Ask the flight director (channel 3). The 3D model does not change here.</summary>
         public void Request(DeployCommand command)
         {
             if (SimulationMode) { Preview(command); return; }                         // local preview: nothing sent
-            if (commands.Exists(c => c.command == command && !c.verified)) return;   // already waiting
+            // Already open (pending / sent, not yet seen in telemetry): don't ask twice. Declined / rejected / expired may ask again.
+            if (commands.Exists(c => c.command == command && !c.verified && (c.state == RequestState.Pending || c.state == RequestState.Sent))) return;
             var p = new PendingCommand { command = command, queuedAt = Time.time };
-            string wire = command switch
-            {
-                DeployCommand.PanelA => "DEPLOY_PANEL_A",
-                DeployCommand.PanelB => "DEPLOY_PANEL_B",
-                DeployCommand.PanelsAB => "DEPLOY_PANELS_AB",
-                _ => "DEPLOY_ANTENNA"
-            };
-            p.sentOn8104 = hub && hub.SendCommand(wire);
+            p.sent = hub && hub.SendRequest(RequestName(command));
+            p.state = p.sent ? RequestState.Pending : RequestState.NotSent;
+            if (!p.sent) p.resolvedAt = Time.time;
             commands.Add(p);
         }
 

@@ -13,36 +13,57 @@ namespace Eosat.MR
 {
     public class StartMenuController : MonoBehaviour
     {
-        public const string OpsUri = "wss://ops.cgo.live/VR";
-
         public TelemetryHub hub;
         public EnvironmentSwitcher switcher;
         [Tooltip("Places the card 1 m in front of the eyes, once.")]
         public ComfortPlacement placement;
-        public Button simulationButton, opsButton;
+        public Button simulationButton, tcpButton;
         public Text sourceStatus;
         public Color idleColor = new Color(0.25f, 0.28f, 0.33f, 1f), activeColor = new Color(0.2f, 0.75f, 1f, 1f);
 
         void OnEnable() { LocalizationManager.LanguageChanged += Refresh; Refresh(); }
         void OnDisable() => LocalizationManager.LanguageChanged -= Refresh;
 
+        [Tooltip("Card height above the TrackingSpace floor is kept in this band (m): never on the floor or in the ceiling.")]
+        public Vector2 eyeHeightBand = new Vector2(1.15f, 1.85f);
+
         IEnumerator Start()
         {
-            // The first XR frames report a zero head pose: place the card again once the headset is really tracking.
+            // First XR frames: zero head pose, then the origin may still switch Device -> Floor. Wait until the head
+            // has been tracked and steady (< 5 cm / frame vertically) for 0.4 s, at most 5 s, then place once.
             var head = placement ? placement.head : null;
-            float until = Time.unscaledTime + 5f;
-            while (UnityEngine.XR.XRSettings.isDeviceActive && head && head.localPosition.sqrMagnitude < 1e-4f && Time.unscaledTime < until)
+            float until = Time.unscaledTime + 5f, steady = 0f;
+            Vector3 last = head ? head.localPosition : Vector3.zero;
+            while (UnityEngine.XR.XRSettings.isDeviceActive && head && steady < 0.4f && Time.unscaledTime < until)
+            {
                 yield return null;
-            if (placement) placement.Snap();
+                Vector3 p = head.localPosition;
+                bool ok = p.sqrMagnitude > 1e-4f && Mathf.Abs(p.y - last.y) < 0.05f;
+                steady = ok ? steady + Time.unscaledDeltaTime : 0f;
+                last = p;
+            }
+            Recenter();
+        }
+
+        void Awake() => OVRManager.HMDMounted += OnMounted;
+        void OnDestroy() => OVRManager.HMDMounted -= OnMounted;
+        // Headset put on while the menu is up: level it again once it has settled on the head.
+        void OnMounted() { if (isActiveAndEnabled) { CancelInvoke(nameof(Recenter)); Invoke(nameof(Recenter), 0.5f); } }
+
+        /// <summary>RECENTER button (and start-up): card 1 m ahead of the eyes, height clamped to the eye band.</summary>
+        public void Recenter()
+        {
+            if (!placement) return;
+            placement.Snap();
+            var lp = transform.localPosition;                // parent = TrackingSpace: local y = height above the floor
+            lp.y = Mathf.Clamp(lp.y, eyeHeightBand.x, eyeHeightBand.y);
+            transform.localPosition = lp;
         }
 
         public void UseSimulation() { if (hub) hub.SwitchDataSource(DataSource.SimulatedLocal); Refresh(); }
 
-        public void UseOpsLive()
-        {
-            if (hub) { hub.webSocketUri = OpsUri; hub.SwitchDataSource(DataSource.WebSocket8101); }
-            Refresh();
-        }
+        /// <summary>LIVE TCP: state / power / requests from the simulator at hub.host (8100 / 8102 / 8104).</summary>
+        public void UseTcpLive() { if (hub) hub.SwitchDataSource(DataSource.Tcp8100); Refresh(); }
 
         public void StartTabletop() => Launch(EnvironmentSwitcher.Mode.MR);
         public void StartOrbit() => Launch(EnvironmentSwitcher.Mode.VR);
@@ -55,11 +76,11 @@ namespace Eosat.MR
 
         void Refresh()
         {
-            bool ops = hub && hub.source == DataSource.WebSocket8101;
-            Tint(simulationButton, !ops);
-            Tint(opsButton, ops);
+            bool tcp = hub && hub.source == DataSource.Tcp8100;
+            Tint(simulationButton, !tcp);
+            Tint(tcpButton, tcp);
             if (sourceStatus)
-                sourceStatus.text = LocalizationManager.Tr("Source:") + "  " + (ops ? LocalizationManager.Tr("OPS LIVE") + "  " + OpsUri : LocalizationManager.Tr("SIMULATION (local)"));
+                sourceStatus.text = LocalizationManager.Tr("Source:") + "  " + (tcp ? LocalizationManager.Tr("LIVE TCP") + $"  {hub.host}:{hub.port}" : LocalizationManager.Tr("SIMULATION (local)"));
         }
 
         void Tint(Button b, bool on) { if (b && b.targetGraphic) b.targetGraphic.color = on ? activeColor : idleColor; }

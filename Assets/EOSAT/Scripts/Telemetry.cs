@@ -32,48 +32,107 @@ namespace Eosat
         public bool hasMet; public double metSeconds;                // mission elapsed time ("met_s")
         public bool hasVelEci; public Vector3 velEciKmS;             // orbit.vel_eci_km_s (ECI, km/s)
         public bool hasRateBody; public Vector3 rateBodyDegS;        // attitude.rate_body_deg_s (body axes, deg/s; x = roll rate)
+
+        /// <summary>Replay scrubbing: a sample f (0..1) of the way from a to b. Orbit position on the arc, attitude by the
+        /// shortest rotation, continuous values linear; states / names from the nearer sample.</summary>
+        public static TelemetrySample Lerp(TelemetrySample a, TelemetrySample b, float f)
+        {
+            f = Mathf.Clamp01(f);
+            var s = (TelemetrySample)(f < 0.5f ? a : b).MemberwiseClone();
+            if (Discontinuous(a, b)) return s;                      // epoch jump / loop wrap / no time: never blend (Earth would spin)
+            s.posEciKm = Vector3.Slerp(a.posEciKm, b.posEciKm, f);
+            var qa = new Quaternion(a.qx, a.qy, a.qz, a.qw);
+            var qb = new Quaternion(b.qx, b.qy, b.qz, b.qw);
+            var q = Quaternion.Slerp(qa, qb, f);                    // Slerp already takes the shorter way round
+            s.qw = q.w; s.qx = q.x; s.qy = q.y; s.qz = q.z;
+            s.unixTime = a.unixTime + (b.unixTime - a.unixTime) * f;
+            s.metSeconds = a.metSeconds + (b.metSeconds - a.metSeconds) * f;
+            s.velEciKmS = Vector3.Lerp(a.velEciKmS, b.velEciKmS, f);
+            s.rateBodyDegS = Vector3.Lerp(a.rateBodyDegS, b.rateBodyDegS, f);
+            s.wingPyFraction = Mathf.Lerp(a.wingPyFraction, b.wingPyFraction, f);
+            s.wingMyFraction = Mathf.Lerp(a.wingMyFraction, b.wingMyFraction, f);
+            s.antennaFraction = Mathf.Lerp(a.antennaFraction, b.antennaFraction, f);
+            return s;
+        }
+
+        /// <summary>Two frames that must not be blended: missing time, time going backwards, &gt; 120 s apart, or &gt; 45° of orbit apart.</summary>
+        public static bool Discontinuous(TelemetrySample a, TelemetrySample b) =>
+            a == null || b == null || !a.hasTime || !b.hasTime || b.unixTime < a.unixTime || b.unixTime - a.unixTime > 120.0
+            || Vector3.Angle(a.posEciKm, b.posEciKm) > 45f;
         // Panel A = +Y wing (wing_py), Panel B = -Y wing (wing_my). A continuous panel ROTATION angle in the feed is
         // deliberately never parsed: only the deployment fraction (0-1 = 0-90 deg) drives the hinge (client feedback).
     }
 
     /// <summary>
-    /// One message from the power stream (port 8103): battery, temperatures, bus voltage, panel / face power...
-    /// The 8103 schema is not in the ICD yet, so every value is kept flattened ("power.battery.soc_pct" -> "87.5")
-    /// and the getters find fields by name fragments.
-    /// shortcut: name-fragment lookup, swap the getters for exact paths once the client publishes the 8103 schema.
+    /// The ICD Issue 2 channel-2 `power` block (smo-vr/1 §5a), from a channel-2 state frame or a bare power object.
+    /// Typed values come from exact paths (NaN / false when a field is missing); `fields` keeps every value flattened
+    /// ("power.battery.soc_pct" -> "74.6") for the raw Replay table. Panel A = wing_py (+Y), Panel B = wing_my (-Y).
+    /// wings.sada_angle_deg is never read (ICD §6b: DO NOT USE in the VR project).
     /// </summary>
     public class PowerSample
     {
         public float receivedRealtime;
         public readonly System.Collections.Generic.Dictionary<string, string> fields = new System.Collections.Generic.Dictionary<string, string>();
 
-        public float BatterySocPct => Either(Num("soc"), Num("battery", "percent"));
-        public float BatteryVoltage => Num("battery", "volt");
-        public float TemperatureC => Num("temp");
-        public float BusVoltage => Num("bus", "volt");
-        public float PowerGeneratedW => Num("gen");
-        public float PowerConsumedW => Either(Num("consum"), Num("load", "w"));
-        public string LoadShed => Str("shed");
-        /// <summary>panel = "a" / "b": matches e.g. "panel_a_power_w" or "wing_py.power".</summary>
-        public float PanelPowerW(string panel) => Either(Num("panel_" + panel, "power"), Num(panel == "a" ? "py" : "my", "power"));
+        public float BusVoltage { get; private set; } = float.NaN;
+        public float PowerGeneratedW { get; private set; } = float.NaN;
+        public float PowerConsumedW { get; private set; } = float.NaN;
+        public float NetW { get; private set; } = float.NaN;
+        public float WingPyPowerW { get; private set; } = float.NaN;
+        public float WingPyCurrentA { get; private set; } = float.NaN;
+        public bool WingPyDeployed { get; private set; }
+        public float WingMyPowerW { get; private set; } = float.NaN;
+        public float WingMyCurrentA { get; private set; } = float.NaN;
+        public bool WingMyDeployed { get; private set; }
+        /// <summary>Body-mounted cells, all six faces (wings excluded).</summary>
+        public float BodyFacesPowerW { get; private set; } = float.NaN;
+        public float StringAVoltageV { get; private set; } = float.NaN;
+        public float StringACurrentA { get; private set; } = float.NaN;
+        public bool StringAEnabled { get; private set; } = true;
+        public float StringBVoltageV { get; private set; } = float.NaN;
+        public float StringBCurrentA { get; private set; } = float.NaN;
+        public bool StringBEnabled { get; private set; } = true;
+        public float BatterySocPct { get; private set; } = float.NaN;
+        public float BatteryVoltage { get; private set; } = float.NaN;
+        /// <summary>Positive = charging.</summary>
+        public float BatteryCurrentA { get; private set; } = float.NaN;
+        public bool BatteryCharging { get; private set; }
+        public float TemperatureC { get; private set; } = float.NaN;
+        /// <summary>0 = no loads shed, 1-3 = progressive load shedding.</summary>
+        public int LoadShedStage { get; private set; }
 
-        static float Either(float a, float b) => float.IsNaN(a) ? b : a;
+        static readonly string[] Faces = { "px", "mx", "py", "my", "pz", "mz" };
 
-        /// <summary>First field whose lower-case path contains every fragment; NaN if none.</summary>
-        public float Num(params string[] fragments)
+        /// <summary>
+        /// Parses a channel-2 state frame (power under "power") or a bare power object. False for messages without a
+        /// power block (hello, channel-1 state) or unreadable JSON.
+        /// </summary>
+        public static bool TryParse(string json, float receivedRealtime, out PowerSample p, out string error)
         {
-            var s = Str(fragments);
-            return s != null && float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : float.NaN;
-        }
+            p = new PowerSample { receivedRealtime = receivedRealtime };
+            if (!FlatJson.TryFlatten(json, p.fields, out error)) return false;
+            string pre = p.fields.ContainsKey("power.bus_voltage_v") || p.fields.ContainsKey("power.battery.soc_pct") ? "power."
+                       : p.fields.ContainsKey("bus_voltage_v") || p.fields.ContainsKey("battery.soc_pct") ? "" : null;
+            if (pre == null) { error = "no power block"; return false; }
+            var f0 = p.fields;
 
-        public string Str(params string[] fragments)
-        {
-            foreach (var kv in fields)
-            {
-                string k = kv.Key.ToLowerInvariant();
-                if (Array.TrueForAll(fragments, f => k.Contains(f))) return kv.Value;
-            }
-            return null;
+            float N(string path) => f0.TryGetValue(pre + path, out var s) && float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : float.NaN;
+            bool B(string path, bool fallback) => f0.TryGetValue(pre + path, out var s) ? s == "true" : fallback;
+
+            p.BusVoltage = N("bus_voltage_v"); p.PowerGeneratedW = N("generated_w"); p.PowerConsumedW = N("consumed_w"); p.NetW = N("net_w");
+            p.WingPyPowerW = N("wings.wing_py.power_w"); p.WingPyCurrentA = N("wings.wing_py.current_a"); p.WingPyDeployed = B("wings.wing_py.deployed", false);
+            p.WingMyPowerW = N("wings.wing_my.power_w"); p.WingMyCurrentA = N("wings.wing_my.current_a"); p.WingMyDeployed = B("wings.wing_my.deployed", false);
+            float faces = float.NaN;
+            foreach (var f in Faces) { float w = N("body_faces." + f + ".power_w"); if (!float.IsNaN(w)) faces = (float.IsNaN(faces) ? 0f : faces) + w; }
+            p.BodyFacesPowerW = faces;
+            p.StringAVoltageV = N("strings.a.voltage_v"); p.StringACurrentA = N("strings.a.current_a"); p.StringAEnabled = B("strings.a.enabled", true);
+            p.StringBVoltageV = N("strings.b.voltage_v"); p.StringBCurrentA = N("strings.b.current_a"); p.StringBEnabled = B("strings.b.enabled", true);
+            p.BatterySocPct = N("battery.soc_pct"); p.BatteryVoltage = N("battery.voltage_v"); p.BatteryCurrentA = N("battery.current_a");
+            p.BatteryCharging = B("battery.charging", !float.IsNaN(p.BatteryCurrentA) && p.BatteryCurrentA > 0f);
+            p.TemperatureC = N("battery.temp_c");
+            float shed = N("load_shed_stage");
+            p.LoadShedStage = float.IsNaN(shed) ? 0 : Mathf.Clamp(Mathf.RoundToInt(shed), 0, 3);
+            return true;
         }
     }
 

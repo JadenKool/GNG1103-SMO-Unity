@@ -65,17 +65,37 @@ namespace Eosat.MR
         SpacecraftController lastSc;
         int nextDot, usedDots;
         Vector2 lastDotLatLon = new Vector2(999f, 999f);
-        float nextText, nextPredict;
+        float nextText, nextPredict, predictNotBefore;
+        double lastPredictedUnix = double.NaN;
         readonly Dictionary<RectTransform, List<Image>> bars = new Dictionary<RectTransform, List<Image>>();
         readonly StringBuilder sb = new StringBuilder(512);
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         static readonly Color ContactColor = new Color(0.3f, 0.85f, 1f, 0.95f), EclipseColor = new Color(0.55f, 0.6f, 0.75f, 0.9f);
 
-        void OnEnable() { LocalizationManager.LanguageChanged += Repredict; if (hub) { hub.SourceChanged += OnSourceChanged; hub.Resynced += Repredict; } }
-        void OnDisable() { LocalizationManager.LanguageChanged -= Repredict; if (hub) { hub.SourceChanged -= OnSourceChanged; hub.Resynced -= Repredict; } }
-        void OnSourceChanged(DataSource _) { ClearTrack(); Repredict(); }
+        void OnEnable() { LocalizationManager.LanguageChanged += Repredict; if (hub) { hub.SessionReset += OnSessionReset; hub.Resynced += OnResynced; } }
+        void OnDisable() { LocalizationManager.LanguageChanged -= Repredict; if (hub) { hub.SessionReset -= OnSessionReset; hub.Resynced -= OnResynced; } }
+        void OnSessionReset() { ClearTrack(); ClearPrediction(); Repredict(); }
         void Repredict() => nextPredict = 0f;
+
+        // Replay scrub / jump: drop the old track now, but run the 24 h prediction only once the slider has rested 0.2 s
+        // (2,880 steps every drag frame stalled the Quest).
+        void OnResynced()
+        {
+            ClearTrack();
+            nextPredict = 0f;
+            predictNotBefore = hub && hub.ReplayMode ? Time.unscaledTime + 0.2f : 0f;
+        }
+
+        /// <summary>Hide the predicted track, AOS callouts and plan bars until a new prediction is drawn.</summary>
+        public void ClearPrediction()
+        {
+            Prediction = null;
+            foreach (var d in nextOrbitDots) if (d) d.enabled = false;
+            foreach (var d in laterDots) if (d) d.enabled = false;
+            foreach (var t in passCallouts) if (t) t.enabled = false;
+            foreach (var list in bars.Values) foreach (var b in list) if (b) b.enabled = false;
+        }
 
         public void ClearTrack()
         {
@@ -114,9 +134,12 @@ namespace Eosat.MR
             if (markerImage) markerImage.color = predicted ? predictedColor : liveColor;
             DropTrackDot(predicted);
 
-            if (Time.unscaledTime >= nextPredict && sc.OrbitRateDegPerSec > 1e-4f)
+            // Replay moved the clock > 90 s from the last prediction: predict again from the replayed moment.
+            bool replayDrift = hub && hub.ReplayMode && !double.IsNaN(lastPredictedUnix) && Math.Abs(sc.DisplayUnix - lastPredictedUnix) > 90.0;
+            if (Time.unscaledTime >= predictNotBefore && (Time.unscaledTime >= nextPredict || replayDrift) && sc.OrbitRateDegPerSec > 1e-4f)
             {
                 nextPredict = Time.unscaledTime + predictEverySeconds;
+                lastPredictedUnix = sc.DisplayUnix;
                 Prediction = OrbitPredictor.Predict(posKm, sc.OrbitAxis, sc.OrbitRateDegPerSec, sc.DisplayUnix, horizonHours * 3600.0, stepSeconds);
                 DrawPrediction(sc);
             }
@@ -138,6 +161,7 @@ namespace Eosat.MR
         {
             float moved = Mathf.Max(Mathf.Abs(Mathf.DeltaAngle(lastDotLatLon.y, LongitudeDeg)), Mathf.Abs(LatitudeDeg - lastDotLatLon.x));
             if (trackDots.Count == 0 || moved < dotSpacingDeg) return;
+            if (moved > 25f) ClearTrack();               // a jump (scrub, new feed), not travel: never draw a connecting / backwards dot
             var d = trackDots[nextDot];
             if (d)
             {
@@ -305,24 +329,42 @@ namespace Eosat.MR
                 bool contact = inContact >= 0 || (s != null && s.inContact);
                 string station = inContact >= 0 ? OrbitPredictor.Stations[inContact].name : s != null && s.inContact ? s.groundStation : "--";
                 float range = inContact >= 0 ? (posKm - OrbitPredictor.StationPosition(inContact, now)).magnitude : float.NaN;
-                linkText.text = LocalizationManager.Tr(
-                    (contact ? "<color=#4DC8FF><size=40><b>In contact</b></size></color>" : "<color=#9AA6B8><size=40><b>NO CONTACT</b></size></color>") +
-                    $"\nStation    {station}\nElevation  {(inContact >= 0 ? bestEl.ToString("0.0", Inv) + "°" : "--")}\nRange      {(float.IsNaN(range) ? "--" : range.ToString("0", Inv) + " km")}");
+                linkText.text = LocalizationManager.Tr(LinkText(contact, station,
+                    inContact >= 0 ? bestEl.ToString("0.0", Inv) + "°" : "--", float.IsNaN(range) ? "--" : range.ToString("0", Inv) + " km"));
             }
         }
+
+        /// <summary>LINK box: 4 lines (headline + station / elevation / range); sized to fit the 130 px box.</summary>
+        public static string LinkText(bool contact, string station, string elevation, string range) =>
+            (contact ? "<color=#4DC8FF><size=32><b>In contact</b></size></color>" : "<color=#9AA6B8><size=32><b>NO CONTACT</b></size></color>") +
+            $"\nStation    {station}\nElevation  {elevation}\nRange      {range}";
+
+        /// <summary>BUDGETS box (channel 2): Battery / Gen-Use / Bus-Temp / Wings, then a red Load Shed line when shedding.</summary>
+        public static string BudgetsText(PowerSample p)
+        {
+            if (p == null) return "Battery <b>no data</b>\n<color=#9AA6B8>no power stream</color>";
+            string net = float.IsNaN(p.NetW) ? "" : $" ({p.NetW.ToString("+0.0;-0.0", Inv)} W{(p.BatteryCharging ? " CHG" : "")})";
+            string s = $"Battery <b>{V(p.BatterySocPct, "0.0")}%</b>{net}\n" +
+                       $"Gen <b>{V(p.PowerGeneratedW, "0.0")} W</b>   Use <b>{V(p.PowerConsumedW, "0.0")} W</b>\n" +
+                       $"Bus <b>{V(p.BusVoltage, "0.0")} V</b>   Temp <b>{V(p.TemperatureC, "0")}°C</b>\n";
+            return s + (p.LoadShedStage > 0
+                ? $"<color=#FF6A6A><b>Load Shed Stage {p.LoadShedStage}</b></color>"
+                : $"Wings A <b>{V(p.WingPyPowerW, "0.0")}W</b>  B <b>{V(p.WingMyPowerW, "0.0")}W</b>");
+        }
+        static string V(float f, string fmt) => float.IsNaN(f) ? "--" : f.ToString(fmt, Inv);
 
         void UpdateBudgets()
         {
             if (!budgetsText && !socFill) return;
             var pw = hub ? hub.LatestPower : null;
+            if (pw != null && Time.time - pw.receivedRealtime > 15f) pw = null;   // stale = no stream
             float soc = pw != null ? pw.BatterySocPct : float.NaN;
-            if (socFill) socFill.fillAmount = float.IsNaN(soc) ? 0f : Mathf.Clamp01(soc / 100f);
-            if (budgetsText)
-                budgetsText.text = LocalizationManager.Tr(
-                    $"Power: SoC <b>{(float.IsNaN(soc) ? "no data" : soc.ToString("0.0", Inv) + "%")}</b>" +
-                    (pw != null && !float.IsNaN(pw.TemperatureC) ? $"   Temp {pw.TemperatureC:0} °C" : "") +
-                    "      Data: peak fill <b>no data</b>      Pass fit: <b>no data</b>      SoC at eclipse exit: <b>no data</b>\n" +
-                    "<color=#9AA6B8>" + (pw != null ? "power stream 8103 live" : "no power stream (8103)") + "  -  no MCS URL configured</color>");
+            if (socFill)
+            {
+                socFill.fillAmount = float.IsNaN(soc) ? 0f : Mathf.Clamp01(soc / 100f);
+                socFill.color = TelemetryReadoutUI.SocColor(soc);
+            }
+            if (budgetsText) budgetsText.text = LocalizationManager.Tr(BudgetsText(pw));
         }
 
         Vector2 ToMap(float latDeg, float lonDeg) => MapPosition(latDeg, lonDeg, mapRect.rect.size);

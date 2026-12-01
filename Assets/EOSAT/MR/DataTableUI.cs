@@ -63,8 +63,8 @@ namespace Eosat.MR
             Row("Rate", $"{hub.PacketRateHz:0.0} Hz   dropouts {hub.DropoutFraction * 100f:0}% / {hub.dropoutWindowSeconds:0} s");
             if (hub.IsNetworkSource)
             {
-                Row("Power 8103", hub.PowerLinkConnected ? "CONNECTED" : "DOWN", hub.PowerLinkConnected ? Ok : Warn);
-                Row("Commands 8104", hub.CommandLinkConnected ? "CONNECTED" : "DOWN", hub.CommandLinkConnected ? Ok : Warn);
+                Row("Power ch.2", hub.PowerLinkConnected ? "CONNECTED" : "DOWN", hub.PowerLinkConnected ? Ok : Warn);
+                Row("Requests ch.3", hub.CommandLinkConnected ? "CONNECTED" : "DOWN", hub.CommandLinkConnected ? Ok : Warn);
             }
             if (showRaw)
             {
@@ -83,8 +83,7 @@ namespace Eosat.MR
                 Row("Sim time", last.hasTime ? EciMath.FormatUtc(last.unixTime) : "seq " + last.seq);
                 if (last.hasMet) Row("MET", FormatMet(last.metSeconds));
                 Vector2 ll = OrbitPredictor.LatLon(EciMath.EciToUnity(last.posEciKm), last.unixTime);
-                Row("Lat / Lon", $"{ll.x:0.00}°  {ll.y:0.00}°");
-                Row("Altitude", $"{last.posEciKm.magnitude - rE:0.0} km");
+                Row("Lat / Lon / Alt", $"{ll.x:0.00}°  {ll.y:0.00}°  {last.posEciKm.magnitude - rE:0} km");
                 if (showRaw)
                 {
                     Row("Position ECI", $"{last.posEciKm.x:0.0} {last.posEciKm.y:0.0} {last.posEciKm.z:0.0} km");
@@ -100,28 +99,26 @@ namespace Eosat.MR
             // ---- Deployables ----
             if (deploy)
             {
-                Row("Panel A", deploy.PanelAStatus, deploy.PanelAStuck ? Bad : null);
-                if (deploy.deployables && !deploy.deployables.singlePanel) Row("Panel B", deploy.PanelBStatus, deploy.PanelBStuck ? Bad : null);
+                Row("Panels", deploy.PanelsStatus, deploy.PanelAStuck || deploy.PanelBStuck ? Bad : null);
                 Row("Antenna", deploy.AntennaStatus);
             }
             else Row("Antenna", hub.AntennaPercent < 0f ? "--" : hub.AntennaPercent >= 99f ? "DEPLOYED" : "STOWED");
 
-            // ---- Power (8103) ----
+            // ---- Power (channel 2) ----
             var p = lastPower;
-            if (p == null) Row("Power", hub.IsNetworkSource ? "no data on 8103" : "--");
+            if (p == null) Row("Power", hub.IsNetworkSource ? "no power stream" : "--");
             else
             {
-                Row("Battery", $"{Num(p.BatterySocPct, "0")} %   {Num(p.BatteryVoltage, "0.00")} V");
-                Row("Temperature", $"{Num(p.TemperatureC, "0.0")} °C");
-                Row("Bus voltage", $"{Num(p.BusVoltage, "0.00")} V");
-                Row("Power gen / use", $"{Num(p.PowerGeneratedW, "0.0")} W / {Num(p.PowerConsumedW, "0.0")} W");
-                string shed = p.LoadShed;
-                if (shed != null) Row("Load shed", shed, shed == "0" || shed.ToLowerInvariant() == "false" || shed.ToLowerInvariant() == "none" ? null : Warn);
-                if (showRaw)
-                {
-                    Row("Panel A / B power", $"{Num(p.PanelPowerW("a"), "0.0")} W / {Num(p.PanelPowerW("b"), "0.0")} W");
-                    foreach (var kv in p.fields) Row("  " + kv.Key, kv.Value);
-                }
+                // Merged rows: the live table must fit 720 px at 26 px (Pass 7 self-test).
+                Row("Battery", $"{Num(p.BatterySocPct, "0")} %   {Num(p.BatteryVoltage, "0.00")} V   " + (p.BatteryCharging ? "Charging" : "Discharging"),
+                    p.BatterySocPct < 25f ? Bad : null);
+                Row("Bus / Temp", $"{Num(p.BusVoltage, "0.00")} V / {Num(p.TemperatureC, "0.0")} °C");
+                Row("Gen / Use / Net", $"{Num(p.PowerGeneratedW, "0.0")} / {Num(p.PowerConsumedW, "0.0")} / {(float.IsNaN(p.NetW) ? "--" : p.NetW.ToString("+0.0;-0.0"))} W");
+                Row("Wing A / B power", $"{Num(p.WingPyPowerW, "0.0")} W / {Num(p.WingMyPowerW, "0.0")} W");
+                Row("Strings A / B", (p.StringAEnabled ? "ON" : "OFF") + " / " + (p.StringBEnabled ? "ON" : "OFF"),
+                    p.StringAEnabled && p.StringBEnabled ? null : Warn);
+                Row("Load shed stage", p.LoadShedStage.ToString(), p.LoadShedStage > 0 ? Bad : null);
+                if (showRaw) foreach (var kv in p.fields) Row("  " + kv.Key, kv.Value);
             }
 
             // ---- Command / anomaly log ----

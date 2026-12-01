@@ -20,15 +20,35 @@ namespace Eosat
         public Color eclipse = new Color(0.55f, 0.55f, 0.9f, 0.9f);
         public Color pass = new Color(0.25f, 0.9f, 1f, 1f);
 
+        [Tooltip("Auto-found from the spacecraft if empty.")]
+        public TelemetryHub hub;
+
         LineRenderer line;
-        float next;
+        float next, notBefore;
+        double lastTrackUnix = double.NaN;
 
         void Awake() { line = GetComponent<LineRenderer>(); line.useWorldSpace = false; line.positionCount = 0; }
 
+        void OnEnable()
+        {
+            if (!hub && spacecraft) hub = spacecraft.hub;
+            if (hub) { hub.Resynced += OnResynced; hub.SessionReset += OnSessionReset; }
+        }
+        void OnDisable() { if (hub) { hub.Resynced -= OnResynced; hub.SessionReset -= OnSessionReset; } }
+
+        /// <summary>Time-skip / snap: redraw from the new moment once things settle for 0.2 s (not on every scrub frame).</summary>
+        void OnResynced() { next = 0f; notBefore = Time.unscaledTime + 0.2f; }
+        /// <summary>New source / address: the old track is wrong, hide it until the new feed has a first frame.</summary>
+        public void OnSessionReset() { if (line) line.positionCount = 0; lastTrackUnix = double.NaN; OnResynced(); }
+
         void Update()
         {
-            if (!spacecraft || !spacecraft.HasData || spacecraft.OrbitRateDegPerSec < 1e-4f || Time.unscaledTime < next) return;
-            next = Time.unscaledTime + refreshSeconds;
+            if (!spacecraft || !spacecraft.HasData) { if (line.positionCount > 0) line.positionCount = 0; return; }
+            float now = Time.unscaledTime;
+            bool drift = !double.IsNaN(lastTrackUnix) && System.Math.Abs(spacecraft.DisplayUnix - lastTrackUnix) > 90.0;
+            if (spacecraft.OrbitRateDegPerSec < 1e-4f || now < notBefore || (now < next && !drift)) return;
+            next = now + refreshSeconds;
+            lastTrackUnix = spacecraft.DisplayUnix;
             Vector3 posKm = spacecraft.transform.localPosition / spacecraft.unitsPerKm;
             double period = 360.0 / spacecraft.OrbitRateDegPerSec;
             var p = OrbitPredictor.Predict(posKm, spacecraft.OrbitAxis, spacecraft.OrbitRateDegPerSec, spacecraft.DisplayUnix, period, stepSeconds);

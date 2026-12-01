@@ -10,7 +10,7 @@ namespace Eosat.MR
     /// <summary>
     /// When no headset is active at Play, switches the MR scene to keyboard + mouse:
     /// right-drag look, WASD/QE move (Shift = fast), scroll = move forward/back,
-    /// 1/2/3/4 = Data / AR-VR / Antenna / Solar Panels, 5/6/7 = Sim / TCP 8100 / WebSocket 8101, R = re-place the globe.
+    /// 1/2/3/4 = Data / AR-VR / Antenna / Solar Panels, 5/6 = Sim / TCP 8100, R = re-place the globe.
     /// The wrist tablet is pinned to the lower-left of the view and clickable with the mouse.
     /// </summary>
     [DefaultExecutionOrder(100)]

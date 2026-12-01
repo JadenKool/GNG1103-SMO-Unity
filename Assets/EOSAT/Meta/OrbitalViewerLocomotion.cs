@@ -195,7 +195,35 @@ namespace Eosat.Meta
             ResetView();
         }
 
-        void OnEnable() { needsCapture = true; }
+        TelemetryHub hub;
+        Vector3 lastPivotPos;
+        bool hasLastPivot, needsComfortSnap;
+
+        void OnEnable()
+        {
+            needsCapture = true;
+            if (!hub) hub = spacecraft && spacecraft.hub ? spacecraft.hub : FindAnyObjectByType<TelemetryHub>();
+            if (hub) hub.SessionReset += OnSessionReset;
+        }
+        void OnDisable() { if (hub) hub.SessionReset -= OnSessionReset; }
+
+        // New source / address: blink, then re-frame on the new satellite position (never carried across space with it).
+        void OnSessionReset()
+        {
+            needsComfortSnap = true;
+            var sw = EnvironmentSwitcher.Instance;
+            if (FollowingSatellite && sw && isActiveAndEnabled) sw.RunBehindFade(() => { });
+        }
+
+        /// <summary>Space side of the satellite, a little off to one side, Earth below (same framing as Follow Satellite).</summary>
+        void FrameSatellite()
+        {
+            Vector3 up = (satellite.position - earthCenter.position).normalized;
+            Vector3 side = Vector3.Cross(up, Vector3.up);
+            if (side.sqrMagnitude < 1e-4f) side = Vector3.Cross(up, Vector3.right);
+            Vector3 back = (up + side.normalized * 0.7f).normalized;
+            targetOrbit = Orbit = Quaternion.LookRotation(-back, up);
+        }
 
         /// <summary>Back to the starting view of the current target.</summary>
         public void ResetView()
@@ -233,15 +261,7 @@ namespace Eosat.Meta
             CurrentTarget = target;
             if (target == Target.Earth && Mode != ViewMode.Free) { Mode = ViewMode.Free; ViewModeChanged?.Invoke(Mode); }
             // This runs behind the fade, so the view can be re-aimed without a visible lurch.
-            if (FollowingSatellite && earthCenter)
-            {
-                // Start on the space side of the satellite, a little off to one side, with the Earth below it.
-                Vector3 up = (satellite.position - earthCenter.position).normalized;
-                Vector3 side = Vector3.Cross(up, Vector3.up);
-                if (side.sqrMagnitude < 1e-4f) side = Vector3.Cross(up, Vector3.right);
-                Vector3 back = (up + side.normalized * 0.7f).normalized;
-                targetOrbit = Orbit = Quaternion.LookRotation(-back, up);
-            }
+            if (FollowingSatellite && earthCenter) FrameSatellite();
             else targetOrbit = Orbit = Quaternion.Euler(startPitch, startYaw, 0f);
             targetRadius = Radius = Mathf.Clamp(FollowingSatellite ? satelliteRadiusSaved : earthRadiusSaved, MinRadius, MaxRadius);
             Debug.Log("[OrbitalViewerLocomotion] Camera target: " + (FollowingSatellite ? "Follow Satellite (position only)" : "Follow Earth"));
@@ -303,6 +323,16 @@ namespace Eosat.Meta
             // Zoom acts on the height above the surface (or the distance to the satellite), so it feels even near and far.
             if (Mathf.Abs(zoom) > 0f)
                 targetRadius = Mathf.Clamp(SurfaceRadius + height * Mathf.Pow(2f, -zoom * zoomSpeed * dt), MinRadius, MaxRadius);
+
+            // The satellite teleported (new feed's first frame, replay jump > 500 km): cut to a fresh, safe framing
+            // instead of keeping an old angle that may now look through the Earth.
+            if (FollowingSatellite && earthCenter && satellite && (!spacecraft || spacecraft.HasData))
+            {
+                bool jumped = hasLastPivot && Vector3.Distance(Pivot.position, lastPivotPos) > 0.5f;
+                if (needsComfortSnap || jumped) { needsComfortSnap = false; FrameSatellite(); }
+                lastPivotPos = Pivot.position; hasLastPivot = true;
+            }
+            else hasLastPivot = false;
 
             float k = smoothing <= 0f ? 1f : 1f - Mathf.Exp(-dt / smoothing);
             Orbit = Quaternion.Slerp(Orbit, targetOrbit, k);

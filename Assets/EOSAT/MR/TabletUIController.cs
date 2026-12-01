@@ -99,9 +99,8 @@ namespace Eosat.MR
             if (switcher)
             {
                 if (arVrToggle) arVrToggle.SetIsOnWithoutNotify(switcher.IsMR);
-                SetLabel(arVrStatus, switcher.IsMR
-                    ? (switcher.PassthroughRunning ? "MR TABLETOP  |  grab the globe to spin it" : "MR TABLETOP  |  no passthrough (space backdrop)")
-                    : "VR ORBIT  |  L stick orbit, R stick zoom");
+                // Short enough for the 21 px status line of a narrow iPad row.
+                SetLabel(arVrStatus, switcher.IsMR ? (switcher.PassthroughRunning ? "Tabletop (Passthrough)" : "Tabletop (Space)") : "Orbit scene");
             }
             else if (metaPassthrough)
             {

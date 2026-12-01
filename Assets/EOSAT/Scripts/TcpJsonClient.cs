@@ -51,6 +51,22 @@ namespace Eosat
 
         public bool TryDequeue(out string json) => messages.TryDequeue(out json);
 
+        readonly object writeLock = new object();
+        volatile NetworkStream stream;
+
+        /// <summary>Writes one JSON object + "\n" (status heartbeat, channel-3 requests). False (never throws) if not connected or the write fails.</summary>
+        public bool Send(string json)
+        {
+            var s = stream;
+            if (!connected || s == null || string.IsNullOrEmpty(json)) return false;
+            var bytes = Encoding.UTF8.GetBytes(json.TrimEnd('\n') + "\n");
+            lock (writeLock)
+            {
+                try { s.Write(bytes, 0, bytes.Length); return true; }
+                catch (Exception e) { LastError = "send failed: " + e.Message.Replace("\0", "").Trim(); return false; }
+            }
+        }
+
         void Loop()
         {
             while (running)
@@ -63,14 +79,18 @@ namespace Eosat
                         var ar = client.BeginConnect(host, port, null, null);
                         if (!ar.AsyncWaitHandle.WaitOne(2000)) throw new IOException($"no server on {host}:{port}");
                         client.EndConnect(ar);
+                        var ns = client.GetStream();
+                        ns.WriteTimeout = 1000;            // a stalled server never blocks the main thread for long
+                        stream = ns;
                         connected = true;
                         LastError = null;
-                        using (var reader = new StreamReader(client.GetStream(), Encoding.UTF8))
+                        using (var reader = new StreamReader(ns, Encoding.UTF8))
                             ReadObjects(reader);
                     }
                 }
                 catch (Exception e) { LastError = e.Message.Replace("\0", "").Trim(); }
                 connected = false;
+                stream = null;
                 if (running) Thread.Sleep(2000);
             }
         }

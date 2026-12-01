@@ -39,17 +39,17 @@ namespace Eosat.Meta
                 if (img) img.color = (int)orbit.Mode == i ? activeColor : idleColor;
             }
             if (status) status.text = LocalizationManager.Tr(locked
-                ? "<color=#FFB000>TUMBLE LOCK</color> - spacecraft-fixed views off while it spins fast"
+                ? "<color=#FFB000>TUMBLE LOCK</color> - body views off"
                 : "View: " + Name(orbit.Mode));
         }
 
-        static string Name(OrbitalViewerLocomotion.ViewMode m) => m switch
+        public static string Name(OrbitalViewerLocomotion.ViewMode m) => m switch
         {
-            OrbitalViewerLocomotion.ViewMode.EarthUpLookEarth => "Earth-up, looking at Earth",
-            OrbitalViewerLocomotion.ViewMode.EarthUpLookSun => "Earth-up, looking at the Sun",
-            OrbitalViewerLocomotion.ViewMode.BodyNadir => "spacecraft-fixed, nadir",
-            OrbitalViewerLocomotion.ViewMode.BodySolar => "spacecraft-fixed, solar panel",
-            _ => "free orbit (left stick)"
+            OrbitalViewerLocomotion.ViewMode.EarthUpLookEarth => "Earth-up",
+            OrbitalViewerLocomotion.ViewMode.EarthUpLookSun => "Sun view",
+            OrbitalViewerLocomotion.ViewMode.BodyNadir => "Nadir",
+            OrbitalViewerLocomotion.ViewMode.BodySolar => "Solar panel",
+            _ => "Free orbit"
         };
     }
 }

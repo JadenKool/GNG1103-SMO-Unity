@@ -1,12 +1,13 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace Eosat.MR
 {
     /// <summary>
-    /// Connection box on the tablet canvas. Hook the three buttons to SelectSimulated / SelectTcp /
-    /// SelectWebSocket (done automatically if the Button fields are set). The status Text shows exactly
-    /// which feed is active and appends a green CONNECTED when data is arriving or the socket is open.
+    /// Connection box (MR Connection screen and the VR wrist iPad): SIMULATION or TCP (8100 state / 8102 power / 8104
+    /// requests). Every instance shows the same typed address: the draft is shared as you type, and SET IP / 127.0.0.1 /
+    /// CLEAR on either panel updates both. The status Text shows exactly which feed is active and whether data is arriving.
     /// </summary>
     public class ConnectionUIManager : MonoBehaviour
     {
@@ -15,8 +16,7 @@ namespace Eosat.MR
         [Header("Source buttons (optional - auto-wired)")]
         public Button simulatedButton;
         public Button tcpButton;
-        public Button webSocketButton;
-        [Tooltip("Optional: one drop-down (0 SIM, 1 TCP 8100, 2 WS 8101) instead of the three buttons - used on the VR wrist iPad.")]
+        [Tooltip("Optional: one drop-down (0 SIMULATION, 1 TCP 8100 / 8102) instead of the buttons - used on the VR wrist iPad.")]
         public Dropdown sourceDropdown;
         public Color activeColor = new Color(0.2f, 0.75f, 1f, 1f);
         public Color idleColor = new Color(0.25f, 0.28f, 0.33f, 1f);
@@ -33,43 +33,45 @@ namespace Eosat.MR
         [Tooltip("Type with a keyboard, or use the on-screen keypad (KeypadPress).")]
         public InputField hostField;
         public Text hostStatus;
-        public int maxHostLength = 48;      // wss://255.255.255.255:8101/some/path
+        public int maxHostLength = 32;      // 255.255.255.255:8102
+
+        // Shared by every panel: the address being typed and the last SET IP result (English; translated when shown).
+        static string sharedDraftHost, sharedStatusEnglish;
+        static event Action<string> DraftHostChanged;
+        /// <summary>The address currently typed on any Connection panel (null until someone types).</summary>
+        public static string DraftHost => sharedDraftHost;
 
         float nextRefresh;
-        string lastStatus, lastDetail;
-
-        void Start()
-        {
-            if (hostField && hub && string.IsNullOrEmpty(hostField.text)) hostField.text = hub.host;
-        }
+        string lastStatus, lastDetail, shownHostStatus;
+        string[] dropdownEnglish;
+        bool syncing;
 
         // ---- On-screen keypad (each key's OnClick passes its own character) ----
         public void KeypadPress(string key)
         {
             if (!hostField || string.IsNullOrEmpty(key)) return;
             if (hostField.text.Length + key.Length > maxHostLength) return;
-            hostField.text += key;
+            hostField.text += key;                        // onValueChanged mirrors it to the other panel
         }
         public void KeypadBackspace() { if (hostField && hostField.text.Length > 0) hostField.text = hostField.text.Substring(0, hostField.text.Length - 1); }
         public void KeypadClear() { if (hostField) hostField.text = ""; }
         public void UseLocalhost() { if (hostField) hostField.text = "127.0.0.1"; ApplyCustomHost(); }
-        /// <summary>Client's ops server (live simulation over secure WebSocket), then switch to WS.</summary>
-        public void UseOpsServer() { if (hostField) hostField.text = "wss://ops.cgo.live/VR"; ApplyCustomHost(); Select(DataSource.WebSocket8101); }
 
-        /// <summary>"Set IP" button: point TCP + WebSocket (and the 8103 power / 8104 command links) at the typed address.</summary>
+        /// <summary>"Set IP" button: point all three TCP channels (state, power, requests) at the typed address.</summary>
         public void ApplyCustomHost()
         {
             if (!hub || !hostField) return;
             bool ok = hub.SetCustomHost(hostField.text);
-            hostStatusEnglish = ok
-                ? $"<color={connectedColor}>Address set: {hub.host}</color>  (WS {hub.webSocketUri}, power {TelemetryHub.PowerPort}, commands {TelemetryHub.CommandPort}). Now press TCP or WS."
+            // One short line: fits the 40 px status box on the iPad and the MR Connection screen.
+            sharedStatusEnglish = ok
+                ? $"<color={connectedColor}>Set: {hub.host}</color> — " + (hub.IsNetworkSource ? "reconnecting" : "press TCP")
                 : "<color=#FF6A6A>" + hub.LastHostError + "</color>";
-            if (hostStatus) hostStatus.text = LocalizationManager.Tr(hostStatusEnglish);
             nextRefresh = 0f;
         }
 
-        string hostStatusEnglish;
-        string[] dropdownEnglish;
+        /// <summary>Address shown in the field for the hub's current host (port only when it is not the default 8100).</summary>
+        public static string HostText(TelemetryHub h) =>
+            h == null ? "" : h.port == TelemetryHub.TcpStatePort ? h.host : h.host + ":" + h.port;
 
         /// <summary>Dropdown options and the address status follow the EN / FR switch.</summary>
         void Relabel()
@@ -81,37 +83,65 @@ namespace Eosat.MR
                     sourceDropdown.options[i].text = LocalizationManager.Tr(dropdownEnglish[i]);
                 sourceDropdown.RefreshShownValue();
             }
-            if (hostStatus && !string.IsNullOrEmpty(hostStatusEnglish)) hostStatus.text = LocalizationManager.Tr(hostStatusEnglish);
+            shownHostStatus = null;
             nextRefresh = 0f;
         }
 
         void OnEnable()
         {
             LocalizationManager.LanguageChanged += Relabel;
+            DraftHostChanged += OnDraftChanged;
             Relabel();
             if (simulatedButton) simulatedButton.onClick.AddListener(SelectSimulated);
             if (tcpButton) tcpButton.onClick.AddListener(SelectTcp);
-            if (webSocketButton) webSocketButton.onClick.AddListener(SelectWebSocket);
             if (sourceDropdown) sourceDropdown.onValueChanged.AddListener(SelectIndex);
-            if (hub) hub.SourceChanged += OnSourceChanged;
+            if (hostField) hostField.onValueChanged.AddListener(OnFieldChanged);
+            if (hub) { hub.SourceChanged += OnSourceChanged; hub.HostChanged += OnHostChanged; }
+            // Opening the panel (or switching MR <-> VR) always shows the address entered on any panel.
+            if (hostField) SetField(!string.IsNullOrEmpty(sharedDraftHost) ? sharedDraftHost : HostText(hub));
             nextRefresh = 0f;
         }
 
         void OnDisable()
         {
             LocalizationManager.LanguageChanged -= Relabel;
+            DraftHostChanged -= OnDraftChanged;
             if (simulatedButton) simulatedButton.onClick.RemoveListener(SelectSimulated);
             if (tcpButton) tcpButton.onClick.RemoveListener(SelectTcp);
-            if (webSocketButton) webSocketButton.onClick.RemoveListener(SelectWebSocket);
             if (sourceDropdown) sourceDropdown.onValueChanged.RemoveListener(SelectIndex);
-            if (hub) hub.SourceChanged -= OnSourceChanged;
+            if (hostField) hostField.onValueChanged.RemoveListener(OnFieldChanged);
+            if (hub) { hub.SourceChanged -= OnSourceChanged; hub.HostChanged -= OnHostChanged; }
+        }
+
+        void SetField(string text)
+        {
+            if (!hostField || hostField.text == text) return;
+            syncing = true;
+            hostField.SetTextWithoutNotify(text ?? "");
+            syncing = false;
+        }
+
+        // Typed / keypad on this panel -> every other panel, before SET IP is pressed.
+        void OnFieldChanged(string text)
+        {
+            if (syncing) return;
+            sharedDraftHost = text;
+            DraftHostChanged?.Invoke(text);
+        }
+
+        void OnDraftChanged(string text) => SetField(text);
+
+        void OnHostChanged(string _)
+        {
+            sharedDraftHost = HostText(hub);
+            SetField(sharedDraftHost);
+            nextRefresh = 0f;
         }
 
         // ---- Public hooks for UI Buttons (OnClick) ----
         public void SelectSimulated() => Select(DataSource.SimulatedLocal);
         public void SelectTcp() => Select(DataSource.Tcp8100);
-        public void SelectWebSocket() => Select(DataSource.WebSocket8101);
-        public void SelectIndex(int i) => Select((DataSource)Mathf.Clamp(i, 0, 2));
+        public void SelectIndex(int i) => Select((DataSource)Mathf.Clamp(i, 0, 1));
 
         public void Select(DataSource source)
         {
@@ -129,6 +159,11 @@ namespace Eosat.MR
 
         void Refresh()
         {
+            if (hostStatus && !string.IsNullOrEmpty(sharedStatusEnglish))
+            {
+                string s = LocalizationManager.Tr(sharedStatusEnglish);
+                if (s != shownHostStatus) hostStatus.text = shownHostStatus = s;
+            }
             if (!hub) { SetText(statusText, ref lastStatus, "No TelemetryHub"); return; }
 
             // Honest link state: data flowing / socket open but silent / not connected.
@@ -148,7 +183,6 @@ namespace Eosat.MR
 
             Tint(simulatedButton, hub.source == DataSource.SimulatedLocal);
             Tint(tcpButton, hub.source == DataSource.Tcp8100);
-            Tint(webSocketButton, hub.source == DataSource.WebSocket8101);
             if (sourceDropdown && sourceDropdown.value != (int)hub.source) sourceDropdown.SetValueWithoutNotify((int)hub.source);
         }
 

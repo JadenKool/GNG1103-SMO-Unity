@@ -115,7 +115,7 @@ namespace Eosat
             var p = hub.LatestPower;
             string power = p != null && Time.time - p.receivedRealtime < 15f
                 ? $"Batt {(float.IsNaN(p.BatterySocPct) ? "--" : p.BatterySocPct.ToString("0"))}%  Bus {(float.IsNaN(p.BusVoltage) ? "--" : p.BusVoltage.ToString("0.0"))} V"
-                : "<color=#6F7A8A>POWER (8103): NO STREAM</color>";
+                : "<color=#6F7A8A>POWER  NO STREAM</color>";
             string mode = s != null && !string.IsNullOrEmpty(s.aocsMode) ? $"     AOCS {s.aocsMode}" : "";
             string roll = s != null && s.hasVelEci ? $"     Roll {EciMath.LvlhEulerDeg(s.posEciKm, s.velEciKmS, s.qx, s.qy, s.qz, s.qw).x:+0.0;-0.0}°" : "";
             return LocalizationManager.Tr($"Solar panel {panels}     Antenna {antenna}     {light}     {power}     Spin {spacecraft.PhysicalSpinDegPerSec:F1} deg/s{mode}{roll}");

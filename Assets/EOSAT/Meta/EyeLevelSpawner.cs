@@ -41,7 +41,7 @@ namespace Eosat.Meta
         [Tooltip("Head height must hold steady (< 5 cm per frame) this long before placing - not mid-way through putting the headset on.")]
         [SerializeField] float stableSeconds = 0.4f;
         [Tooltip("Placed height above the floor (TrackingSpace) is kept inside this range, so an origin jump can never put things overhead.")]
-        [SerializeField] Vector2 clampHeight = new Vector2(0.75f, 1.55f);
+        [SerializeField] Vector2 clampHeight = new Vector2(0.95f, 1.80f);
 
         [Header("Recenter input")]
         [Tooltip("Off = placed once at start only (e.g. the screen layout, so screens you moved are not reset).")]

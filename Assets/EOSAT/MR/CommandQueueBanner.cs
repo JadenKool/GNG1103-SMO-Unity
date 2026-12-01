@@ -1,4 +1,4 @@
-// CommandQueueBanner.cs - banner listing deploy commands queued to the Flight Commander (and Simulation Mode).
+// CommandQueueBanner.cs - banner listing deploy requests to the flight director (channel 3) and their answers (and Simulation Mode).
 // Placed by ComfortPlacement: floats above the MR Earth, or lazily follows the top of the view in VR - never on the iPad.
 // The satellite model does not change when a command is sent; the banner is the only feedback until telemetry
 // shows the deployment, then the line turns green ("executed") for a few seconds and disappears.
@@ -33,12 +33,31 @@ namespace Eosat.MR
             foreach (var c in deploy.Commands)
             {
                 if (sb.Length > 0) sb.Append('\n');
-                if (c.verified) sb.Append("<color=#39FF6A><b>").Append(c.Label).Append("</b>  executed - telemetry confirms</color>");
-                else sb.Append("<color=#FFB000><b>").Append(c.Label).Append("</b></color>  queued to the Flight Commander  ")
-                       .Append(c.sentOn8104 ? "<color=#9AA6B8>(sent on 8104, " + Mathf.FloorToInt(Time.time - c.queuedAt) + " s)</color>"
-                                            : "<color=#FF6A6A>(command link down - not sent)</color>");
+                sb.Append(Line(c, Time.time));
             }
             text.text = LocalizationManager.Tr(sb.ToString());
+        }
+
+        /// <summary>
+        /// One banner line with the flight director's real answer (ICD §7a): PENDING (R1) amber, SENT green,
+        /// DECLINED: note red, REJECTED: reason amber, EXPIRED grey; executed once telemetry shows the deployment.
+        /// </summary>
+        public static string Line(PendingCommand c, float now)
+        {
+            string head = "<b>" + c.Label + "</b>  ";
+            string id = string.IsNullOrEmpty(c.id) ? "" : " (" + c.id + ")";
+            if (c.verified) return "<color=#39FF6A>" + head + "executed - telemetry confirms</color>";
+            switch (c.state)
+            {
+                case RequestState.NotSent: return "<color=#FFB000>" + head + "</color><color=#FF6A6A>requests link down - not sent</color>";
+                case RequestState.Sent: return "<color=#39FF6A>" + head + "SENT" + id + "</color>  <color=#9AA6B8>waiting for telemetry</color>";
+                case RequestState.Declined: return "<color=#FF6A6A>" + head + "DECLINED" + id + (string.IsNullOrEmpty(c.note) ? "" : ": " + c.note) + "</color>";
+                case RequestState.Rejected: return "<color=#FFB000>" + head + "REJECTED" + (string.IsNullOrEmpty(c.note) ? "" : ": " + c.note) + "</color>";
+                case RequestState.Expired: return "<color=#9AA6B8>" + head + "EXPIRED" + id + "</color>";
+                default:
+                    return "<color=#FFB000>" + head + "PENDING" + id + "</color>  <color=#9AA6B8>flight director deciding ("
+                           + Mathf.FloorToInt(now - c.queuedAt) + " s)</color>";
+            }
         }
     }
 }

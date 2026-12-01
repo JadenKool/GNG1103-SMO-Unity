@@ -13,7 +13,10 @@ namespace Eosat.Meta
         public Text label;
         public Image background;
         public Color earthColor = new Color(0.2f, 0.55f, 1f, 1f);
-        public Color satelliteColor = new Color(1f, 0.7f, 0.15f, 1f);
+        public Color satelliteColor = new Color(0.761f, 0.369f, 0f, 1f);   // #C25E00: dark amber, white text stays readable
+
+        public const string SatelliteText = "<b>FOLLOW: SATELLITE</b>\n<size=19>Tap for Earth</size>",
+                            EarthText = "<b>FOLLOW: EARTH</b>\n<size=19>Tap for Satellite</size>";
 
         void OnEnable()
         {
@@ -36,8 +39,7 @@ namespace Eosat.Meta
         void Refresh()
         {
             bool sat = orbit && orbit.FollowingSatellite;
-            if (label) label.text = LocalizationManager.Tr(sat ? "CAMERA TARGET:  FOLLOW SATELLITE\n<size=20>position only - it spins, you stay steady. Press for Earth.</size>"
-                                        : "CAMERA TARGET:  FOLLOW EARTH\n<size=20>Press to follow the satellite.</size>");
+            if (label) label.text = LocalizationManager.Tr(sat ? SatelliteText : EarthText);
             if (background) background.color = sat ? satelliteColor : earthColor;
         }
     }

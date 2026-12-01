@@ -5,16 +5,17 @@ using UnityEngine;
 namespace Eosat
 {
     /// <summary>
-    /// Plays the client's simulator recording (sample_vr_frames.ndjson: smo-vr/1, one frame every 5 s,
-    /// one full orbit - 98 deg inclination, RAAN 120 deg, 500.9 km, 94.5 min) through TelemetryHub.Submit,
-    /// i.e. the exact same parse/validate path as the live TCP feed. Runs while the hub source is Simulated;
+    /// Plays the client's simulator recording (sample_vr_power.ndjson: smo-vr/1 channel 2 = state + power, one frame
+    /// every 5 s, one full orbit - 98 deg inclination, RAAN 120 deg, 500.9 km, 94.5 min) through TelemetryHub.Submit,
+    /// i.e. the exact same parse/validate path as the live TCP feed (power included). Runs while the hub source is Simulated;
     /// switch the hub to Tcp for the live vr_stub / real simulator.
     /// </summary>
     [RequireComponent(typeof(TelemetryHub))]
     public class SampleReplayFeed : MonoBehaviour
     {
-        [Tooltip("File in Assets/StreamingAssets.")]
-        public string fileName = "sample_vr_frames.ndjson";
+        public const string PowerFile = "sample_vr_power.ndjson", FramesFile = "sample_vr_frames.ndjson";
+        [Tooltip("File in Assets/StreamingAssets. Channel-2 recording (state + power); falls back to sample_vr_frames.ndjson if missing.")]
+        public string fileName = PowerFile;
         [Tooltip("Simulated seconds per real second. 30 = one orbit in ~3 min. 1 = real time.")]
         public float speed = 30f;
         public bool loop = true;
@@ -51,6 +52,12 @@ namespace Eosat
         void Load()
         {
             string p = Path.Combine(Application.streamingAssetsPath, fileName);
+            if (!File.Exists(p) && fileName != FramesFile)
+            {
+                Debug.LogWarning("[EOSAT] Replay file not found: " + p + " - falling back to " + FramesFile + " (no power).");
+                fileName = FramesFile;
+                p = Path.Combine(Application.streamingAssetsPath, fileName);
+            }
             if (!File.Exists(p)) { Debug.LogWarning("[EOSAT] Replay file not found: " + p + " - using the built-in simulator."); return; }
 
             foreach (string line in File.ReadLines(p))

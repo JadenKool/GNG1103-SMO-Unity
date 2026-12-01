@@ -325,7 +325,6 @@ namespace Eosat.EditorTools
             conn.detailText = connDetail;
             conn.simulatedButton = Btn(connBox, "SIM", new Vector2(-122f, -50f), new Vector2(112f, 64f));
             conn.tcpButton = Btn(connBox, "TCP 8100", new Vector2(0f, -50f), new Vector2(112f, 64f));
-            conn.webSocketButton = Btn(connBox, "WS 8101", new Vector2(122f, -50f), new Vector2(112f, 64f));
 
             var ui = canvasGo.AddComponent<TabletUIController>();
             ui.dataToggle = dataT; ui.dataStatus = dataS;
@@ -336,7 +335,7 @@ namespace Eosat.EditorTools
             ui.satellite = deployCtrl;
 
             // ---------- Desktop fallback (no headset): keyboard + mouse ----------
-            var hint = UIText("Desktop Hint", crt, "Desktop: right-drag look | WASD/QE move | 1 Data  2 AR/VR  3 Antenna  4 Panels | 5 Sim  6 TCP  7 WS | R re-place", 13, FontStyle.Normal, new Color(0.7f, 0.76f, 0.82f), TextAnchor.MiddleCenter);
+            var hint = UIText("Desktop Hint", crt, "Desktop: right-drag look | WASD/QE move | 1 Data  2 AR/VR  3 Antenna  4 Panels | 5 Sim  6 TCP | R re-place", 13, FontStyle.Normal, new Color(0.7f, 0.76f, 0.82f), TextAnchor.MiddleCenter);
             Place(hint.rectTransform, new Vector2(0f, -218f), new Vector2(800f, 24f));
             hint.gameObject.SetActive(false);
 

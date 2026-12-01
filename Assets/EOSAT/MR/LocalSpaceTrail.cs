@@ -24,7 +24,11 @@ namespace Eosat.MR
         [Tooltip("A move bigger than this in one frame (frame-local units) is a jump, not travel: the trail restarts.")]
         public float jumpDistance = 0.05f;
 
+        [Tooltip("Clears on a new source / address and on every resync (replay jump). Auto-found if empty.")]
+        public TelemetryHub hub;
+
         LineRenderer line;
+        SpacecraftController sc;
         readonly List<Vector3> points = new List<Vector3>();
         readonly List<float> times = new List<float>();
         Vector3[] buffer;
@@ -36,9 +40,12 @@ namespace Eosat.MR
             line.positionCount = 0;
             if (!frame) frame = transform.parent;
             transform.localPosition = Vector3.zero; transform.localRotation = Quaternion.identity; transform.localScale = Vector3.one;
+            if (target) sc = target.GetComponent<SpacecraftController>();
+            if (!hub) hub = sc && sc.hub ? sc.hub : FindAnyObjectByType<TelemetryHub>();
         }
 
-        void OnEnable() => Clear();
+        void OnEnable() { Clear(); if (hub) { hub.Resynced += Clear; hub.SessionReset += Clear; } }
+        void OnDisable() { if (hub) { hub.Resynced -= Clear; hub.SessionReset -= Clear; } }
 
         public void Clear()
         {
@@ -48,7 +55,7 @@ namespace Eosat.MR
 
         void LateUpdate()
         {
-            if (!target || !frame || !target.gameObject.activeInHierarchy) { if (points.Count > 0) Clear(); return; }
+            if (!target || !frame || !target.gameObject.activeInHierarchy || (sc && !sc.HasData)) { if (points.Count > 0) Clear(); return; }
             Vector3 p = frame.InverseTransformPoint(target.position);
             float now = Time.time;
 

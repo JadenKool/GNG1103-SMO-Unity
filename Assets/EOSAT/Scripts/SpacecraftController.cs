@@ -52,7 +52,7 @@ namespace Eosat
         public bool InEclipse { get; private set; }
         /// <summary>Orbit pole (Unity axes) and angular rate from the last two samples: used by OrbitPredictor.</summary>
         public Vector3 OrbitAxis => posAxis;
-        public float OrbitRateDegPerSec => timeRate > 1e-3f ? posRateDeg / timeRate : posRateDeg;   // per SIM second
+        public float OrbitRateDegPerSec => orbitRateSimDegPerSec;   // per SIM second, independent of timeRate
         /// <summary>Simulator seconds per real second (Training x1, x10...).</summary>
         public float TimeRate => timeRate;
 
@@ -63,7 +63,7 @@ namespace Eosat
         double startT, endT;
         float segStart, segDur = 1f, lastSampleReal, avgInterval = 1f;
         Vector3 posAxis = Vector3.up, rotAxis = Vector3.up;
-        float posRateDeg, rotRateDeg, timeRate = 1f;
+        float posRateDeg, rotRateDeg, timeRate = 1f, orbitRateSimDegPerSec;
         bool rejoin;
 
         void Awake()
@@ -75,10 +75,44 @@ namespace Eosat
         // Re-enabled after being switched off (MR <-> VR): the stored pose is stale. Hold it and SNAP to the next
         // sample instead of gliding/extrapolating from the old one (that smeared trails and the flight map).
         bool resnap;
-        void OnEnable() { if (hub) { hub.SampleReceived += OnSample; hub.Resynced += Resnap; } if (HasData) resnap = true; }
-        void OnDisable() { if (hub) { hub.SampleReceived -= OnSample; hub.Resynced -= Resnap; } }
+        void OnEnable() { if (hub) { hub.SampleReceived += OnSample; hub.Resynced += Resnap; hub.SessionReset += ResetSession; } if (HasData) resnap = true; }
+        void OnDisable() { if (hub) { hub.SampleReceived -= OnSample; hub.Resynced -= Resnap; hub.SessionReset -= ResetSession; } }
         /// <summary>Snap to the next sample (replay scrub, back to live) instead of gliding to it.</summary>
-        public void Resnap() { if (HasData) resnap = true; }
+        public void Resnap() { if (HasData) resnap = true; rejoin = false; }
+
+        /// <summary>New source / address: forget the old orbit, hide the model and trail, snap to the new feed's first frame.</summary>
+        public void ResetSession()
+        {
+            HasData = false; resnap = true; rejoin = false; Predicting = false;
+            orbitRateSimDegPerSec = 0f; posRateDeg = 0f;
+            if (visualRoot) visualRoot.SetActive(false);
+            if (trail) { trail.Clear(); trail.emitting = false; }
+        }
+
+        /// <summary>
+        /// Orbit pole + rate (per SIM second) from this sample: exactly from vel_eci when sent, else from the move since the
+        /// previous frame (only if it is newer and &lt; 120 s older). Runs on the first frame, in Replay and live.
+        /// </summary>
+        void UpdateOrbitFromSample(TelemetrySample s, Vector3 prevPos, double prevT, Vector3 curPos, double curT)
+        {
+            if (s.hasVelEci)
+            {
+                Vector3 posU = EciMath.EciToUnity(s.posEciKm), velU = EciMath.EciToUnity(s.velEciKmS);
+                Vector3 axis = Vector3.Cross(posU, velU);
+                if (axis.sqrMagnitude > 1e-6f)
+                {
+                    posAxis = axis.normalized;
+                    orbitRateSimDegPerSec = velU.magnitude / Mathf.Max(1f, posU.magnitude) * Mathf.Rad2Deg;
+                }
+            }
+            else if (prevPos.sqrMagnitude > 1e-4f && curT > prevT + 1e-3 && curT - prevT < 120.0)
+            {
+                Quaternion.FromToRotation(prevPos, curPos).ToAngleAxis(out float ang, out Vector3 ax);
+                Normalize(ref ang, ref ax);
+                if (ang > 0f) { posAxis = ax; orbitRateSimDegPerSec = (float)(ang / (curT - prevT)); }
+            }
+            posRateDeg = orbitRateSimDegPerSec * timeRate;
+        }
 
         void OnSample(TelemetrySample s)
         {
@@ -90,7 +124,8 @@ namespace Eosat
 
             if (!HasData || resnap)
             {
-                resnap = false;
+                UpdateOrbitFromSample(s, HasData ? endPos : Vector3.zero, endT, p, t);   // right pole from frame #1
+                resnap = false; rejoin = false;
                 HasData = true;
                 startPos = endPos = dispPos = p;
                 startRot = endRot = dispRot = physRot = q;
@@ -100,6 +135,20 @@ namespace Eosat
                 if (visualRoot) visualRoot.SetActive(true);
                 Apply();
                 if (trail) { trail.Clear(); trail.emitting = true; }
+                return;
+            }
+
+            // Replay: ReplayController sends an interpolated sample every frame it moves, so show it exactly (no glide, no
+            // prediction). Paused = no new samples = the model holds still.
+            if (hub && hub.ReplayMode)
+            {
+                if (Quaternion.Dot(endRot, q) < 0f) q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+                UpdateOrbitFromSample(s, endPos, endT, p, t);           // every replayed / skipped frame has the right pole
+                startPos = endPos = dispPos = p;
+                startRot = endRot = physRot = dispRot = q;
+                startT = endT = t; DisplayUnix = t;
+                segStart = now; segDur = 1f; lastSampleReal = now; rejoin = false; Predicting = false;
+                Apply();
                 return;
             }
 
@@ -129,24 +178,7 @@ namespace Eosat
             // Simulator seconds per real second. Burst frames (interval ~0) and long gaps say nothing about the speed: keep the old value.
             if (dtSim > 1e-3 && interval >= 0.1f && interval < 10f) timeRate = Mathf.Lerp(timeRate, (float)(dtSim / interval), 0.5f);
 
-            // ---- Orbit: straight from the velocity vector when the feed sends it ----
-            if (s.hasVelEci)
-            {
-                Vector3 posU = EciMath.EciToUnity(s.posEciKm), velU = EciMath.EciToUnity(s.velEciKmS);
-                Vector3 axis = Vector3.Cross(posU, velU);
-                if (axis.sqrMagnitude > 1e-6f)
-                {
-                    posAxis = axis.normalized;
-                    float rateSim = velU.magnitude / Mathf.Max(1f, posU.magnitude) * Mathf.Rad2Deg;   // deg per sim second
-                    posRateDeg = rateSim * timeRate;
-                }
-            }
-            else if (dtSim > 1e-3)
-            {
-                Quaternion.FromToRotation(a, b).ToAngleAxis(out float ang, out Vector3 ax);
-                Normalize(ref ang, ref ax);
-                posAxis = ax; posRateDeg = (float)(ang / dtSim) * timeRate;
-            }
+            UpdateOrbitFromSample(s, a, ta, b, tb);
 
             // ---- Spin: body rates from the feed, else the change between the two quaternions over SIM time ----
             if (s.hasRateBody)
@@ -177,6 +209,7 @@ namespace Eosat
             if (!HasData || resnap) return;
             float now = Time.time;
             float a = (now - segStart) / segDur;
+            if (hub && hub.ReplayMode) a = Mathf.Clamp01(a);       // replay paused: hold the replayed moment, never predict
             Vector3 p; Quaternion r; double t;
 
             if (a <= 1f)

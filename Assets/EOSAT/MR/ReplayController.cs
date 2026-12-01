@@ -47,9 +47,11 @@ namespace Eosat.MR
         public bool Replaying { get; private set; }
         public event System.Action<bool> ReplayChanged;
 
-        float t0, t1, cursor;
-        bool playing, settingSlider;
-        int speedIndex, lastSampleIdx = -1, lastPowerIdx = -1, errorCount = -1;
+        // t1 = newest logged frame (live keeps logging); viewT1 = end of the slider span, frozen while paused so the thumb never creeps.
+        float t0, t1, viewT1, markerT1 = -1f, cursor, lastScrub = -10f;
+        bool playing, settingSlider, wasScrubbing;
+        int speedIndex, lastPowerIdx = -1, errorCount = -1, lastSide = -1;
+        TelemetrySample shown;                       // last (interpolated) sample sent to the scene
         readonly List<ReplayView> all = new List<ReplayView>();
 
         void Awake()
@@ -70,6 +72,7 @@ namespace Eosat.MR
         {
             LocalizationManager.LanguageChanged += Label;
             Eosat.Meta.EnvironmentSwitcher.ModeChanged += OnModeChanged;
+            if (hub) hub.SessionReset += GoLive;      // new source / address: the old log is gone, so leave Replay
             Label();
         }
 
@@ -77,6 +80,7 @@ namespace Eosat.MR
         {
             LocalizationManager.LanguageChanged -= Label;
             Eosat.Meta.EnvironmentSwitcher.ModeChanged -= OnModeChanged;
+            if (hub) hub.SessionReset -= GoLive;
         }
 
         void OnModeChanged(Eosat.Meta.EnvironmentSwitcher.Mode _) => ShowPanels();
@@ -107,9 +111,9 @@ namespace Eosat.MR
             ShowPanels();
             if (on)
             {
-                t0 = log[0].t; t1 = log[log.Count - 1].t;
-                errorCount = -1;
-                Seek(Mathf.Max(t0, t1 - 60f));        // start one minute back
+                t0 = log[0].t; t1 = viewT1 = log[log.Count - 1].t;
+                errorCount = -1; markerT1 = -1f;
+                SeekTo(Mathf.Max(t0, t1 - 60f), true);    // start one minute back
             }
             Label();
             ReplayChanged?.Invoke(on);
@@ -133,49 +137,83 @@ namespace Eosat.MR
             var log = hub.SessionLog;
             if (log.Count == 0) return;
             t0 = log[0].t; t1 = log[log.Count - 1].t;   // live frames keep being logged meanwhile
-            RebuildMarkersIfNeeded(log);
+            bool scrubbing = Scrubbing;
+            if (!scrubbing) RebuildMarkersIfNeeded(log);
+            if (wasScrubbing && !scrubbing) Emit(true);   // released: one full resync (map prediction, ground track)
+            wasScrubbing = scrubbing;
 
-            if (playing)
+            if (playing && !scrubbing)                    // the laser owns the thumb while dragging; play resumes from there
             {
                 cursor += Time.deltaTime * speeds[speedIndex];
                 if (cursor >= t1) { cursor = t1; playing = false; Label(); }
+                viewT1 = ViewEnd(viewT1, t1, cursor, playing);
                 Emit(false);
             }
-            float val = t1 > t0 ? (cursor - t0) / (t1 - t0) : 1f;
-            var s = lastSampleIdx >= 0 && lastSampleIdx < log.Count ? log[lastSampleIdx].sample : null;
+            float val = SliderValue(cursor, t0, viewT1);
+            var s = shown;
             string sim = s != null && s.hasTime ? EciMath.FormatUtc(s.unixTime) : "--";
             string label = LocalizationManager.Tr($"REPLAY  {sim}   -{t1 - cursor:0} s from live   x{speeds[speedIndex]:0}");
             settingSlider = true;
             foreach (var v in all)
             {
-                if (v.timeline) v.timeline.value = val;
+                if (v.timeline && !scrubbing) v.timeline.value = val;
                 if (v.timeText && v.timeText.text != label) v.timeText.text = label;
             }
             settingSlider = false;
         }
 
-        void OnScrub(float v) { if (!settingSlider && Replaying) Seek(Mathf.Lerp(t0, t1, v)); }
+        bool Scrubbing => Time.unscaledTime - lastScrub < 0.25f;
 
-        public void Seek(float t)
+        void OnScrub(float v)
         {
-            cursor = Mathf.Clamp(t, t0, t1);
-            lastSampleIdx = lastPowerIdx = -1;
-            Emit(true);
+            if (settingSlider || !Replaying) return;
+            lastScrub = Time.unscaledTime;
+            Seek(Mathf.Lerp(t0, viewT1, v));
         }
 
-        // Show the newest logged frame (and power reading) at or before the cursor.
+        /// <summary>Jump the replay to log time t. Small moves (dragging the slider) glide; big jumps snap and clear the trail.</summary>
+        public void Seek(float t) => SeekTo(t, Mathf.Abs(t - cursor) > 2f);
+
+        void SeekTo(float t, bool jump)
+        {
+            cursor = Mathf.Clamp(t, t0, t1);
+            lastPowerIdx = -1;
+            Emit(jump);
+        }
+
+        /// <summary>Slider position for the cursor over the frozen span t0..end (0..1).</summary>
+        public static float SliderValue(float cursor, float t0, float end) => end > t0 ? Mathf.Clamp01((cursor - t0) / (end - t0)) : 1f;
+
+        /// <summary>The slider span only grows while PLAYING past its end; paused, it stays put however much live data arrives.</summary>
+        public static float ViewEnd(float viewEnd, float liveEnd, float cursor, bool playing) => playing && cursor > viewEnd ? liveEnd : viewEnd;
+
+        // Send the scene the moment under the cursor: interpolated between the logged frames around it (smooth scrubbing,
+        // no 1 Hz steps), plus the newest power reading at or before it.
         void Emit(bool jump)
         {
             var log = hub.SessionLog;
             int i = LastAtOrBefore(log, cursor);
-            int sIdx = -1, pIdx = -1;
-            for (int j = i; j >= 0 && (sIdx < 0 || pIdx < 0); j--)
+            int aIdx = -1, pIdx = -1, bIdx = -1;
+            for (int j = i; j >= 0 && (aIdx < 0 || pIdx < 0); j--)
             {
-                if (sIdx < 0 && log[j].kind == LogKind.Sample) sIdx = j;
+                if (aIdx < 0 && log[j].kind == LogKind.Sample) aIdx = j;
                 if (pIdx < 0 && log[j].kind == LogKind.Power) pIdx = j;
                 if (i - j > 5000) break;                 // bounded search
             }
-            if (sIdx >= 0 && sIdx != lastSampleIdx) { lastSampleIdx = sIdx; hub.EmitReplay(log[sIdx].sample, jump); }
+            for (int j = i + 1; j < log.Count && j - i < 5000; j++) if (log[j].kind == LogKind.Sample) { bIdx = j; break; }
+            if (aIdx >= 0)
+            {
+                var a = log[aIdx];
+                bool between = bIdx >= 0 && log[bIdx].t > a.t;
+                float f = between ? (cursor - a.t) / (log[bIdx].t - a.t) : 0f;
+                shown = between ? TelemetrySample.Lerp(a.sample, log[bIdx].sample, f) : a.sample;
+                // Crossing an epoch jump / loop wrap between two frames: snap trails and maps instead of smearing.
+                bool gap = between && TelemetrySample.Discontinuous(a.sample, log[bIdx].sample);
+                int side = gap && f >= 0.5f ? bIdx : aIdx;
+                if (gap && side != lastSide && (lastSide == aIdx || lastSide == bIdx)) jump = true;
+                lastSide = side;
+                hub.EmitReplay(shown, jump);
+            }
             if (pIdx >= 0 && pIdx != lastPowerIdx) { lastPowerIdx = pIdx; hub.EmitReplayPower(log[pIdx].power); }
         }
 
@@ -195,9 +233,9 @@ namespace Eosat.MR
         {
             int count = 0;
             for (int i = 0; i < log.Count; i++) if (log[i].IsError) count++;
-            if (count == errorCount && Time.frameCount % 120 != 0) return;   // positions also slide as the log grows
-            errorCount = count;
-            float span = Mathf.Max(0.001f, t1 - t0);
+            if (count == errorCount && Mathf.Approximately(markerT1, viewT1)) return;   // only when anomalies or the span change
+            errorCount = count; markerT1 = viewT1;
+            float span = Mathf.Max(0.001f, viewT1 - t0);
             foreach (var view in all)
             {
                 foreach (var m in view.markers) if (m) Destroy(m);
@@ -208,6 +246,7 @@ namespace Eosat.MR
                     var e = log[i];
                     if (!e.IsError) continue;
                     float x = (e.t - t0) / span;
+                    if (x > 1f) continue;                      // newer than the frozen span: appears when the span grows
                     // Generous invisible hit area (markerHitWidth px) around a thin blue tick that brightens / grows on hover.
                     var go = new GameObject("Marker " + e.kind, typeof(RectTransform), typeof(Image), typeof(Button));
                     var rt = (RectTransform)go.transform;

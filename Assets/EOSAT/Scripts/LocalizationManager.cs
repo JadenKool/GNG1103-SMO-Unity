@@ -55,7 +55,7 @@ namespace Eosat
             // Readouts
             ["Waiting for telemetry"] = "En attente de télémétrie", ["SUNLIT"] = "ENSOLEILLÉ", ["ECLIPSE"] = "ÉCLIPSE",
             ["NO CONTACT"] = "AUCUN CONTACT", ["POINT"] = "POINTAGE", ["SUN"] = "SOLEIL",
-            ["ANTENNA"] = "ANTENNE", ["WINGS"] = "PANNEAU", ["PANEL"] = "PANNEAU", ["LINK"] = "LIAISON", ["since data"] = "depuis les données",
+            ["ANTENNA"] = "ANTENNE", ["WINGS"] = "AILES", ["PANEL"] = "PANNEAU", ["LINK"] = "LIAISON", ["since data"] = "depuis les données",
             // Data states / prediction
             ["PREDICTION MODE"] = "MODE PRÉDICTION", ["LIVE"] = "EN DIRECT", ["DELAYED"] = "RETARDÉ", ["GHOST"] = "FANTÔME", ["LOST"] = "PERDU",
             ["Telemetry lost"] = "Télémétrie perdue", ["s ago"] = "s",
@@ -149,6 +149,25 @@ namespace Eosat
             ["THUMBSTICK"] = "JOYSTICK",
             ["Laser click UI · Drag panel border · Laser-spin globe"] = "Clic laser sur l'interface · Glisser le bord d'un écran · Tourner le globe au laser",
             ["Near-hand grab globe (spin) or panel border"] = "Saisie de près : globe (rotation) ou bord d'un écran",
+            // Pass 4: short controller callouts + recenter buttons
+            ["Click / Drag / Spin"] = "Clic / Glisser / Tourner",
+            ["Hand Grab"] = "Saisie à la main",
+            ["Click: Passthrough"] = "Clic : Transparence",
+            ["Click UI"] = "Clic interface",
+            ["MR ↔ VR"] = "RM ↔ RV",
+            ["VR ↔ MR"] = "RV ↔ RM",
+            ["Orbit 360°"] = "Orbite 360°",
+            ["Zoom"] = "Zoomer",
+            ["Recenter / Click"] = "Recentrer / Clic",
+            ["iPad"] = "Tablette",
+            ["RECENTER VIEW"] = "RECENTRER LA VUE",
+            ["RECENTER"] = "RECENTRER",
+            ["full tablet view"] = "vue plein écran",
+            // Pass 5: VR Controls Guide above the iPad
+            ["above tablet"] = "au-dessus de la tablette", ["LEFT"] = "GAUCHE", ["RIGHT"] = "DROITE", ["STICK"] = "JOYSTICK",
+            // Pass 6: "Switch Scene" naming (status lines translate phrase by phrase: SCENE name + existing hint keys)
+            ["Switch Scene"] = "Changer de scène", ["TABLETOP SCENE"] = "SCÈNE TABLE", ["ORBIT SCENE"] = "SCÈNE ORBITE",
+            ["Point the laser and pull the trigger. B / Y switches scenes later."] = "Pointez le laser et appuyez sur la gâchette. B / Y change de scène ensuite.",
             ["Click: Passthrough / Space · On UI: navigate / scroll · Dragging: push / pull"] =
                 "Clic : Transparence / Espace · Sur l'interface : naviguer / défiler · Déplacement : éloigner / rapprocher",
             ["On UI: navigate / edit IP / scroll Replay · Dragging panel: up / down pushes / pulls depth"] =
@@ -185,8 +204,8 @@ namespace Eosat
             ["from the observed orbit rate"] = "d'après la vitesse orbitale observée", ["Training"] = "Entraînement",
             ["In contact: LOS in"] = "En contact : perte du signal dans", ["Next AOS in"] = "Prochaine acquisition dans",
             ["No pass in 24 h"] = "Aucun passage en 24 h", ["Max el"] = "Él max", ["In contact"] = "En contact",
-            ["Elevation"] = "Élévation", ["Range"] = "Distance", ["Power: SoC"] = "Puissance : charge", ["Data: peak fill"] = "Données : remplissage max",
-            ["Pass fit:"] = "Ajustement passage :", ["SoC at eclipse exit:"] = "Charge en sortie d'éclipse :",
+            ["Elevation"] = "Élévation", ["Range"] = "Distance", ["Power: SoC"] = "Batterie :", ["Data: peak fill"] = "Données : remplissage max",
+            ["Pass fit:"] = "Ajustement passage :", ["SoC at eclipse exit:"] = "Charge fin d'éclipse :",
             ["power stream 8103 live"] = "flux de puissance 8103 en direct", ["no power stream (8103)"] = "aucun flux de puissance (8103)",
             // Data table keys / values
             ["Source"] = "Source", ["Simulated"] = "Simulé", ["Smoothing buffer"] = "Tampon de lissage", ["frames"] = "trames",
@@ -199,6 +218,40 @@ namespace Eosat
             ["START TABLETOP (MR)"] = "LANCER LA TABLE (RM)", ["START ORBIT (VR)"] = "LANCER L'ORBITE (RV)",
             ["Point the laser and pull the trigger. B / Y switches mode later."] = "Pointez le laser et appuyez sur la gâchette. B / Y change de mode ensuite.",
             ["Click UI / Drag Border or Globe Ring / Spin Globe"] = "Cliquer l'interface / Glisser un bord ou l'anneau du globe / Tourner le globe",
+            // Pass 7: power meter (channel 2)
+            ["POWER"] = "PUISSANCE", ["NO STREAM"] = "AUCUN FLUX", ["CHG"] = "CHARGE", ["STR"] = "CHAÎNE",
+            ["Battery"] = "Batterie", ["Gen"] = "Prod", ["Use"] = "Cons", ["Bus"] = "Bus", ["Temp"] = "Temp", ["Wings"] = "Ailes",
+            ["Load Shed Stage"] = "Délestage niveau", ["no power stream"] = "aucun flux de puissance",
+            // Pass 7: requests to the flight director (channel 3)
+            ["PENDING"] = "EN ATTENTE", ["SENT"] = "ENVOYÉE", ["DECLINED"] = "REFUSÉE", ["REJECTED"] = "REJETÉE", ["EXPIRED"] = "EXPIRÉE",
+            ["flight director deciding"] = "le directeur de vol décide", ["waiting for telemetry"] = "en attente de la télémétrie",
+            ["requests link down - not sent"] = "liaison des demandes coupée - non envoyée",
+            ["DEPLOY  (Flight Director approval)"] = "DÉPLOYER  (accord du directeur de vol)",
+            // Pass 7: data table
+            ["Power ch.2"] = "Puissance can. 2", ["Requests ch.3"] = "Demandes can. 3", ["Charging"] = "En charge", ["Discharging"] = "En décharge",
+            ["Wing A / B power"] = "Puissance ailes A / B", ["Strings A / B"] = "Chaînes A / B", ["Load shed stage"] = "Niveau de délestage",
+            ["Lat / Lon / Alt"] = "Lat / Lon / Alt", ["Bus / Temp"] = "Bus / Temp", ["Gen / Use / Net"] = "Prod / Cons / Net",
+            // Pass 7: iPad and screens
+            ["FOLLOW: SATELLITE"] = "SUIVRE : SATELLITE", ["FOLLOW: EARTH"] = "SUIVRE : TERRE",
+            ["Tap for Earth"] = "Toucher pour la Terre", ["Tap for Satellite"] = "Toucher pour le satellite",
+            ["Orbit scene"] = "Scène orbite", ["Tabletop (Passthrough)"] = "Table (passthrough)", ["Tabletop (Space)"] = "Table (espace)",
+            ["Source & IP"] = "Source et IP", ["Above iPad"] = "Au-dessus de l'iPad", ["Full view"] = "Plein écran", ["Visible"] = "Affichés",
+            ["Free orbit"] = "Orbite libre", ["Earth-up"] = "Terre en haut", ["Sun view"] = "Vue Soleil", ["Nadir"] = "Nadir",
+            ["body views off"] = "vues satellite désactivées",
+            ["Orbit"] = "Orbite", ["Switch"] = "Changer", ["Recenter"] = "Recentrer", ["TRIG"] = "GÂCHETTE", ["Click"] = "Cliquer",
+            ["Set:"] = "Définie :", ["press TCP or WS"] = "appuyez sur TCP ou WS",
+            ["State, power and requests all use this address."] = "État, puissance et demandes utilisent cette adresse.",
+            ["e.g. 8.232.20.196/vr"] = "ex. 8.232.20.196/vr",
+            // Pass 8: TCP only (8100 state / 8102 power / 8104 requests)
+            ["TCP 8100 / 8102"] = "TCP 8100 / 8102",
+            ["Simulator IP address (TCP 8100 / 8102 / 8104)"] = "Adresse IP du simulateur (TCP 8100 / 8102 / 8104)",
+            ["State 8100, power 8102 and requests 8104 use this IP."] = "État 8100, puissance 8102 et demandes 8104 utilisent cette IP.",
+            ["e.g. 192.168.1.20"] = "ex. 192.168.1.20",
+            ["press TCP"] = "appuyez sur TCP", ["reconnecting"] = "reconnexion",
+            ["TCP only: type an IP such as 192.168.1.20"] = "TCP seulement : tapez une IP comme 192.168.1.20",
+            ["Port must be 8100 or 8102 (TCP)"] = "Le port doit être 8100 ou 8102 (TCP)",
+            ["Port must be a number"] = "Le port doit être un nombre", ["Type an IP address first"] = "Tapez d'abord une adresse IP",
+            ["Not a valid IP address or host name"] = "Adresse IP ou nom d'hôte invalide", ["Each IP number must be 0-255"] = "Chaque nombre de l'IP doit être 0-255",
         };
 
         static Regex phrase;

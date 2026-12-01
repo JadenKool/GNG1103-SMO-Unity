@@ -21,10 +21,10 @@ namespace Eosat.MR
 
         void LateUpdate()
         {
-            if (!source || !line) return;
-            bool on = source.enabled && source.gameObject.activeInHierarchy && source.positionCount > 1;
+            if (!line) return;
+            bool on = source && source.enabled && source.gameObject.activeInHierarchy && source.positionCount > 1;
             if (line.enabled != on) line.enabled = on;
-            if (!on) return;
+            if (!on) { if (line.positionCount > 0) line.positionCount = 0; return; }   // no stale Orbit Path ghost in TCP mode
             int n = source.positionCount;
             if (points.Length != n) points = new Vector3[n];
             source.GetPositions(points);

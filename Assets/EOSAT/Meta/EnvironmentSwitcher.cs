@@ -5,7 +5,7 @@
 //   Environment_MR on, Environment_VR off         Environment_VR on, Environment_MR off
 //   Passthrough ON (CenterEye alpha 0, no sky)    Passthrough OFF (Skybox)
 //   Rig back in plain room space, orbit OFF       OrbitalViewerLocomotion ON (rig locked to a sphere round Earth)
-//   Thumbsticks -> TabletopZoom (globe scale)     Right stick orbit, left stick zoom
+//   Thumbsticks -> TabletopZoom (globe scale)     VR: left stick orbit, right stick zoom
 //
 // Everything changes inside one fade-to-dark (0.15 s), so the rig move and the passthrough/skybox swap
 // are never seen as a hard black<->white cut.
@@ -78,6 +78,8 @@ namespace Eosat.Meta
         [SerializeField] EyeLevelSpawner mrPlacement;
         [Tooltip("Hidden while the Start Menu is open, shown in both modes after (e.g. the command banner).")]
         [SerializeField] GameObject[] sessionObjects = Array.Empty<GameObject>();
+        [Tooltip("RECENTER VIEW also re-snaps these in front of the eyes (command banner).")]
+        [SerializeField] ComfortPlacement[] recenterSnaps = Array.Empty<ComfortPlacement>();
 
         [Header("Events")]
         public UnityEvent<bool> onSwitched;   // true = MR
@@ -212,6 +214,16 @@ namespace Eosat.Meta
         /// <summary>Flip VR <-> MR. Public so a tablet button can call it.</summary>
         public void Switch() => SetMode(Current == Mode.VR ? Mode.MR : Mode.VR);
 
+        /// <summary>RECENTER VIEW (MR Telemetry screen, VR iPad). MR: globe + screens + replay console + floor on the gaze.
+        /// VR: orbit view recentred. Both: HUD / banner re-snapped in front of the eyes.</summary>
+        public void RecenterCurrentView()
+        {
+            if (!ReadyToSwitch || busy) return;
+            if (Current == Mode.MR) { if (mrPlacement) mrPlacement.Place(); }
+            else if (orbitalLocomotion) orbitalLocomotion.Recenter();
+            foreach (var p in recenterSnaps) if (p) p.Snap();
+        }
+
         /// <summary>For a UI Toggle (on = MR).</summary>
         public void SetMR(bool mr) => SetMode(mr ? Mode.MR : Mode.VR);
 
@@ -308,7 +320,7 @@ namespace Eosat.Meta
 
             Debug.Log("[EnvironmentSwitcher] " + (mr
                 ? "MR tabletop: " + (MrSpace ? "space background" : PassthroughRunning ? "passthrough on" : "passthrough not running (grey stand-in)")
-                : "VR orbit: skybox, right stick = orbit, left stick = zoom"));
+                : "VR orbit: skybox, left stick = orbit, right stick = zoom"));
             onSwitched?.Invoke(mr);
             ModeChanged?.Invoke(mode);
         }
